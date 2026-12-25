@@ -79,6 +79,34 @@ class Order(Base):
     total = Column(Float, default=0)
     items_json = Column(Text, default="[]")
     razorpay_order_id = Column(String(100), default="")
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True)
+    phone = Column(String(20), unique=True, nullable=False)
+    name = Column(String(160), default="")
+    email = Column(String(160), default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class Address(Base):
+    __tablename__ = "addresses"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    label = Column(String(60), default="Home")
+    recipient_name = Column(String(160), default="")
+    phone = Column(String(20), default="")
+    address = Column(Text, nullable=False)
+    pincode = Column(String(10), nullable=False)
+    is_default = Column(Boolean, default=False)
+
+class BroadcastNotification(Base):
+    __tablename__ = "broadcast_notifications"
+    id = Column(Integer, primary_key=True)
+    title = Column(String(180), nullable=False)
+    message = Column(Text, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 Base.metadata.create_all(bind=engine)
@@ -132,6 +160,10 @@ def seed():
     if "is_demo" not in product_columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE products ADD COLUMN is_demo BOOLEAN DEFAULT FALSE"))
+    order_columns = {col["name"] for col in sa_inspect(engine).get_columns("orders")}
+    if "user_id" not in order_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE orders ADD COLUMN user_id INTEGER"))
     db = SessionLocal()
     if db.query(Category).count() == 0:
         for i,n in enumerate(["Attar","Perfume","Bakhoor","Scented Candles","Room Freshener","Car Freshener"]):
@@ -177,7 +209,7 @@ def seed():
                 "hero_title":"A Fragrance That Becomes Your Signature",
                 "hero_subtitle":"Explore premium attars, perfumes and home fragrances.",
                 "logo":"/static/brand-mark.svg","hero_image":"/static/hero.svg",
-                "shipping_note":"Pan-India delivery | Secure checkout"}
+                "shipping_note":"Pan-India delivery | Secure checkout", "whatsapp_number":os.getenv("WHATSAPP_BUSINESS_NUMBER","919169433243")}
     for k,v in defaults.items():
         if not db.get(StoreSetting,k): set_setting(db,k,v)
     db.commit(); db.close()
@@ -192,9 +224,117 @@ def home(request: Request):
           "store_name":setting(db,"store_name","USMANIYA AROMAS"),"tagline":setting(db,"tagline","An Aroma Beyond Words"),
           "announcement":setting(db,"announcement",""),"hero_title":setting(db,"hero_title",""),
           "hero_subtitle":setting(db,"hero_subtitle",""),"logo":setting(db,"logo","/static/brand-mark.svg"),
-          "hero_image":setting(db,"hero_image","/static/hero.svg"),"shipping_note":setting(db,"shipping_note","")}
+          "hero_image":setting(db,"hero_image","/static/hero.svg"),"shipping_note":setting(db,"shipping_note",""),"whatsapp_number":setting(db,"whatsapp_number",os.getenv("WHATSAPP_BUSINESS_NUMBER","919169433243")),"is_logged_in":bool(request.session.get("user_id")),"user_phone":request.session.get("user_phone","")}
     db.close()
     return templates.TemplateResponse("index.html",data)
+
+
+@app.post("/api/auth/request-otp")
+async def request_otp(request: Request):
+    data=await request.json()
+    phone="".join(ch for ch in str(data.get("phone","")) if ch.isdigit())[-10:]
+    if len(phone)!=10: raise HTTPException(400,"Enter a valid 10-digit mobile number.")
+    # Demo-only fixed OTP. Replace with an SMS provider before production.
+    request.session["pending_phone"]=phone
+    return {"ok":True,"message":"Demo OTP sent.","demo_otp":"1111"}
+
+@app.post("/api/auth/verify-otp")
+async def verify_otp(request: Request):
+    data=await request.json()
+    phone="".join(ch for ch in str(data.get("phone","")) if ch.isdigit())[-10:]
+    if len(phone)!=10 or str(data.get("otp",""))!="1111" or request.session.get("pending_phone")!=phone:
+        raise HTTPException(400,"Invalid mobile number or OTP.")
+    db=SessionLocal()
+    user=db.query(User).filter_by(phone=phone).first()
+    if not user:
+        user=User(phone=phone); db.add(user); db.commit(); db.refresh(user)
+    request.session["user_id"]=user.id
+    request.session["user_phone"]=user.phone
+    request.session.pop("pending_phone",None)
+    result={"ok":True,"user":{"id":user.id,"phone":user.phone,"name":user.name,"email":user.email}}
+    db.close(); return result
+
+@app.get("/api/auth/me")
+def auth_me(request: Request):
+    uid=request.session.get("user_id")
+    if not uid: return {"authenticated":False}
+    db=SessionLocal(); user=db.get(User,uid)
+    if not user: request.session.clear(); db.close(); return {"authenticated":False}
+    result={"authenticated":True,"user":{"id":user.id,"phone":user.phone,"name":user.name,"email":user.email}}
+    db.close(); return result
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request):
+    request.session.pop("user_id",None); request.session.pop("user_phone",None)
+    return {"ok":True}
+
+def current_user(request: Request, db):
+    uid=request.session.get("user_id")
+    if not uid: raise HTTPException(401,"Please login first.")
+    user=db.get(User,uid)
+    if not user: raise HTTPException(401,"Please login first.")
+    return user
+
+@app.get("/api/account")
+def account_data(request: Request):
+    db=SessionLocal(); user=current_user(request,db)
+    addresses=db.query(Address).filter_by(user_id=user.id).all()
+    orders=db.query(Order).filter_by(user_id=user.id).order_by(Order.id.desc()).all()
+    notices=db.query(BroadcastNotification).order_by(BroadcastNotification.id.desc()).limit(30).all()
+    result={"user":{"name":user.name,"phone":user.phone,"email":user.email},
+      "addresses":[{"id":a.id,"label":a.label,"recipient_name":a.recipient_name,"phone":a.phone,"address":a.address,"pincode":a.pincode,"is_default":a.is_default} for a in addresses],
+      "orders":[{"id":o.id,"order_number":o.order_number,"status":o.order_status,"payment_status":o.payment_status,"payment_method":o.payment_method,"subtotal":o.subtotal,"discount":o.discount,"total":o.total,"items":json.loads(o.items_json or "[]"),"created_at":o.created_at.strftime("%d %b %Y, %I:%M %p")} for o in orders],
+      "notifications":[{"id":n.id,"title":n.title,"message":n.message,"created_at":n.created_at.strftime("%d %b %Y")} for n in notices]}
+    db.close(); return result
+
+@app.put("/api/account/profile")
+async def update_profile(request: Request):
+    d=await request.json(); db=SessionLocal(); user=current_user(request,db)
+    user.name=str(d.get("name","")).strip()[:160]; user.email=str(d.get("email","")).strip()[:160]
+    db.commit(); db.close(); return {"ok":True}
+
+@app.post("/api/account/addresses")
+async def add_address(request: Request):
+    d=await request.json(); db=SessionLocal(); user=current_user(request,db)
+    if not d.get("address") or not d.get("pincode"): db.close(); raise HTTPException(400,"Address and PIN code are required.")
+    if d.get("is_default"): 
+        for a in db.query(Address).filter_by(user_id=user.id): a.is_default=False
+    a=Address(user_id=user.id,label=d.get("label","Home"),recipient_name=d.get("recipient_name",user.name),phone=d.get("phone",user.phone),address=d["address"],pincode=d["pincode"],is_default=bool(d.get("is_default")))
+    db.add(a); db.commit(); db.close(); return {"ok":True}
+
+@app.delete("/api/account/addresses/{address_id}")
+def delete_address(address_id:int, request: Request):
+    db=SessionLocal(); user=current_user(request,db); a=db.query(Address).filter_by(id=address_id,user_id=user.id).first()
+    if a: db.delete(a); db.commit()
+    db.close(); return {"ok":True}
+
+@app.get("/api/orders/track/{order_number}")
+def track_order(order_number:str, request: Request):
+    db=SessionLocal(); user=current_user(request,db)
+    order=db.query(Order).filter_by(order_number=order_number,user_id=user.id).first()
+    if not order: db.close(); raise HTTPException(404,"Order not found for your account.")
+    result={"order_number":order.order_number,"status":order.order_status,"payment_status":order.payment_status,"total":order.total,"created_at":order.created_at.strftime("%d %b %Y, %I:%M %p"),"items":json.loads(order.items_json or "[]"),"address":order.address,"pincode":order.pincode}
+    db.close(); return result
+
+
+@app.post("/api/admin/orders/{order_id}/status")
+async def update_order_status(order_id:int, request:Request):
+    require_admin(request); d=await request.json()
+    allowed={"new","confirmed","processing","packed","shipped","out_for_delivery","delivered","cancelled"}
+    status=str(d.get("status","")).lower()
+    if status not in allowed: raise HTTPException(400,"Invalid order status.")
+    db=SessionLocal(); order=db.get(Order,order_id)
+    if not order: db.close(); raise HTTPException(404,"Order not found.")
+    order.order_status=status; db.commit(); db.close(); return {"ok":True}
+
+@app.post("/api/admin/notifications")
+async def broadcast_notification(request: Request):
+    require_admin(request); d=await request.json()
+    title=str(d.get("title","")).strip(); message=str(d.get("message","")).strip()
+    if not title or not message: raise HTTPException(400,"Title and message are required.")
+    db=SessionLocal(); n=BroadcastNotification(title=title,message=message); db.add(n); db.commit()
+    count=db.query(User).count(); db.close()
+    return {"ok":True,"users_notified":count}
 
 @app.get("/api/catalog")
 def catalog():
@@ -226,7 +366,7 @@ def admin_data(request: Request):
           "products":[product_dict(p) for p in db.query(Product).all()],
           "tiers":[{"id":t.id,"min_qty":t.min_qty,"discount_type":t.discount_type,"discount_value":t.discount_value,"active":t.active,"label":t.label} for t in db.query(DiscountTier).order_by(DiscountTier.min_qty)],
           "orders":[{"id":o.id,"number":o.order_number,"customer":o.customer_name,"phone":o.phone,"total":o.total,"payment":o.payment_method,"status":o.order_status,"created":o.created_at.strftime("%d %b %Y")} for o in db.query(Order).order_by(Order.id.desc()).limit(100)],
-          "settings":{k:setting(db,k,"") for k in ["store_name","tagline","announcement","hero_title","hero_subtitle","logo","hero_image","shipping_note"]}}
+          "settings":{k:setting(db,k,"") for k in ["store_name","tagline","announcement","hero_title","hero_subtitle","logo","hero_image","shipping_note","whatsapp_number"]}}
     db.close(); return data
 
 @app.post("/api/admin/categories")
@@ -280,7 +420,7 @@ def delete_tier(tid:int,request:Request):
 async def save_settings(request:Request):
     require_admin(request); d=await request.json(); db=SessionLocal()
     for k,v in d.items():
-        if k in ["store_name","tagline","announcement","hero_title","hero_subtitle","shipping_note"]: set_setting(db,k,str(v))
+        if k in ["store_name","tagline","announcement","hero_title","hero_subtitle","shipping_note","whatsapp_number"]: set_setting(db,k,str(v))
     db.commit(); db.close(); return {"ok":True}
 
 @app.post("/api/admin/upload/{kind}")
@@ -307,6 +447,8 @@ async def upload_image(kind:str,request:Request,file:UploadFile=File(...)):
 
 @app.post("/api/checkout")
 async def checkout(request:Request):
+    if not request.session.get("user_id"):
+        raise HTTPException(401,"Please login with your mobile number first.")
     d=await request.json()
     required=["customer_name","phone","address","pincode","payment_method","items"]
     if any(not d.get(k) for k in required): raise HTTPException(400,"Please complete all required checkout fields.")
@@ -327,7 +469,7 @@ async def checkout(request:Request):
                 customer_name=d["customer_name"],phone=d["phone"],email=d.get("email",""),
                 address=d["address"],pincode=d["pincode"],payment_method=d["payment_method"],
                 payment_status="pending",order_status="new",subtotal=subtotal,discount=discount,total=total,
-                items_json=json.dumps(items))
+                items_json=json.dumps(items),user_id=request.session.get("user_id"))
     if d["payment_method"]=="online":
         key=os.getenv("RAZORPAY_KEY_ID"); secret=os.getenv("RAZORPAY_KEY_SECRET")
         if not key or not secret: db.close(); raise HTTPException(503,"Online payment is not configured yet. Please use COD or contact the store.")

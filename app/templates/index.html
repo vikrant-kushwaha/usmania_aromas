@@ -5,7 +5,7 @@
 <meta name="description" content="Discover premium attars, perfumes, bakhoor and home fragrances from USMANIYA AROMAS.">
 <title>{{store_name}} | {{tagline}}</title><link rel="stylesheet" href="/static/site.css">
 </head>
-<body>
+<body data-authenticated="{{ 'yes' if is_logged_in else 'no' }}" data-user-phone="{{user_phone}}">
 <div class="announcement"><span>{{announcement}}</span><a href="#shop">SHOP NOW ↗</a></div>
 <header class="site-header">
   <button class="icon-btn mobile-menu-btn" aria-label="Open menu" onclick="toggleMobileMenu()">☰</button>
@@ -15,15 +15,16 @@
       {% for c in categories %}<a href="#shop" onclick="setCategory({{c.id}})">{{c.name}}</a>{% endfor %}
       <a href="#shop" onclick="setCategory('all')">View all products</a>
     </div></div>
-    <a href="#bestsellers">Bestsellers</a><a href="#about">Our Story</a><a href="#footer">Contact</a>
+    <a href="#bestsellers">Bestsellers</a><a href="#bulk-order">Bulk Orders</a><a href="#about">Our Story</a><a href="#footer">Contact</a>
   </nav>
   <div class="header-actions">
     <button class="icon-btn" aria-label="Search" onclick="openSearch()">⌕</button>
     <button class="icon-btn" aria-label="Wishlist" onclick="showWishlist()">♡ <span id="wish-count">0</span></button>
+    <button class="icon-btn account-btn" onclick="openAccount()" aria-label="My account">MY ACCOUNT</button>
     <button class="bag-btn" onclick="toggleCart(true)">BAG <span id="cart-count">0</span></button>
   </div>
 </header>
-<div class="mobile-nav" id="mobile-nav">{% for c in categories %}<a href="#shop" onclick="setCategory({{c.id}});toggleMobileMenu()">{{c.name}}</a>{% endfor %}<a href="#about">Our Story</a><a href="#footer">Contact</a></div>
+<div class="mobile-nav" id="mobile-nav">{% for c in categories %}<a href="#shop" onclick="setCategory({{c.id}});toggleMobileMenu()">{{c.name}}</a>{% endfor %}<a href="#bulk-order">Bulk Orders</a><a href="#about">Our Story</a><a href="#footer">Contact</a><a href="#" onclick="openAccount();return false">My Account</a></div>
 
 <main>
 <section class="hero-slider">
@@ -85,6 +86,13 @@
 
 <section class="newsletter"><p class="eyebrow">A LITTLE NOTE FROM US</p><h2>Stay in the fragrance circle.</h2><p>Get first access to new launches and special offers.</p><form onsubmit="subscribeNewsletter(event)"><input id="newsletter-email" type="email" placeholder="Enter your email address" required><button class="btn-gold">SUBSCRIBE ↗</button></form><small id="newsletter-msg">By subscribing, you agree to receive updates from USMANIYA AROMAS.</small></section>
 
+<section class="bulk-order-section section" id="bulk-order">
+  <div class="bulk-copy"><p class="eyebrow">BUSINESS & CORPORATE ENQUIRIES</p><h2>Fragrance, in every quantity.</h2>
+    <p>Looking for bulk attar, perfumes, bakhoor, scented candles or fresheners for gifting, events, retail or corporate orders? Share your requirement and our team will get back to you.</p>
+    <ul><li>Bulk and wholesale enquiries</li><li>Corporate and festive gifting</li><li>Custom fragrance combinations</li></ul>
+    <a class="btn-gold" target="_blank" rel="noopener" href="https://wa.me/{{whatsapp_number}}?text=Hello%20USMANIYA%20AROMAS%2C%20I%20am%20interested%20in%20a%20bulk%20order.">ENQUIRE ON WHATSAPP ↗</a>
+  </div><div class="bulk-card"><span>UA</span><b>Bulk orders & gifting</b><small>Tell us what you need. We’ll help you create an order that fits.</small><a href="https://wa.me/{{whatsapp_number}}?text=Hello%20USMANIYA%20AROMAS%2C%20please%20share%20your%20bulk%20order%20catalogue." target="_blank" rel="noopener">CHAT WITH OUR TEAM →</a></div>
+</section>
 <section class="faq-section section" id="about"><div><p class="eyebrow">NEED TO KNOW</p><h2>Frequently asked questions</h2><p>Everything you need to know before finding your next favourite aroma.</p></div><div class="faq-list">
   <details><summary>Do you deliver across India?<span>＋</span></summary><p>Yes, the store is configured for pan-India delivery. Shipping availability and charges will be confirmed at checkout.</p></details>
   <details><summary>How do quantity-based offers work?<span>＋</span></summary><p>Add eligible products to your bag. The best active quantity discount configured by the store is automatically applied.</p></details>
@@ -92,8 +100,11 @@
   <details><summary>How can I contact the store?<span>＋</span></summary><p>Use the contact details published by the store in the footer or on its official social channels.</p></details>
 </div></section>
 </main>
-<footer id="footer"><div class="footer-main"><div><a href="/" class="brand-lockup footer-brand"><img src="{{logo}}" alt=""><span><b>{{store_name}}</b><small>{{tagline}}</small></span></a><p>Fragrances that create memories.</p></div><div><b>EXPLORE</b><a href="#shop">Shop all</a><a href="#collections">Collections</a><a href="#bestsellers">Bestsellers</a></div><div><b>HELP</b><a href="#about">FAQs</a><a href="#footer">Contact us</a><a href="/admin">Store admin</a></div><div><b>FOLLOW THE AROMA</b><p>Instagram · Facebook · WhatsApp</p><small>Social links can be configured in the admin settings.</small></div></div><div class="footer-bottom"><span>© 2026 USMANIYA AROMAS. All rights reserved.</span><span>AN AROMA BEYOND WORDS</span></div></footer>
+<footer id="footer"><div class="footer-main"><div><a href="/" class="brand-lockup footer-brand"><img src="{{logo}}" alt=""><span><b>{{store_name}}</b><small>{{tagline}}</small></span></a><p>Fragrances that create memories.</p></div><div><b>EXPLORE</b><a href="#shop">Shop all</a><a href="#collections">Collections</a><a href="#bestsellers">Bestsellers</a></div><div><b>HELP</b><a href="#about">FAQs</a><a href="#footer">Contact us</a><a href="/admin">Store admin</a></div><div><b>FOLLOW THE AROMA</b><p>Instagram · Facebook · <a target="_blank" rel="noopener" href="https://wa.me/{{whatsapp_number}}">WhatsApp Business</a></p><small>Social links can be configured in the admin settings.</small></div></div><div class="footer-bottom"><span>© 2026 USMANIYA AROMAS. All rights reserved.</span><span>AN AROMA BEYOND WORDS</span></div></footer>
 
+<!-- Mandatory mobile OTP login: demo OTP is 1111 until SMS gateway integration -->
+<div class="auth-gate" id="auth-gate" style="display:{{ 'none' if is_logged_in else 'flex' }}"><div class="auth-card"><img src="{{logo}}" alt="USMANIYA AROMAS"><p class="eyebrow">WELCOME TO USMANIYA AROMAS</p><h2>Login to discover your signature scent</h2><p>Enter your mobile number to continue. Demo OTP is 1111 until SMS integration is enabled.</p><form id="otp-phone-form"><input id="login-phone" inputmode="numeric" maxlength="10" pattern="[6-9][0-9]{9}" placeholder="10-digit mobile number" required><button class="btn-gold full-btn">GET OTP</button></form><form id="otp-verify-form" style="display:none"><input id="login-otp" inputmode="numeric" maxlength="4" placeholder="Enter OTP" required><p class="demo-otp-hint">Demo OTP: <b>1111</b></p><button class="btn-gold full-btn">VERIFY & CONTINUE</button></form><p id="auth-message"></p></div></div>
+<div class="modal-backdrop" id="account-modal" onclick="if(event.target===this)closeAccount()"><div class="account-card"><button class="modal-close" onclick="closeAccount()">✕</button><p class="eyebrow">YOUR USMANIYA ACCOUNT</p><h2>My Account</h2><div class="account-tabs"><button onclick="accountTab('profile')">Profile</button><button onclick="accountTab('addresses')">Addresses</button><button onclick="accountTab('orders')">Order history</button><button onclick="accountTab('track')">Track order</button><button onclick="accountTab('notifications')">Notifications</button></div><div id="account-content">Loading your account…</div><button class="continue-link" onclick="logoutUser()">LOG OUT</button></div></div>
 <!-- Search overlay -->
 <div class="search-overlay" id="search-overlay"><div class="search-box"><button class="modal-close" onclick="closeSearch()">✕</button><p class="eyebrow">FIND YOUR FRAGRANCE</p><input id="search-input" type="search" placeholder="Search attar, oud, perfume…" oninput="searchProducts(this.value)"><div id="search-results"></div></div></div>
 <!-- Cart drawer -->
@@ -103,6 +114,6 @@
 <div class="modal-backdrop" id="quick-modal" onclick="if(event.target===this)closeQuickView()"><div class="quick-modal-card"><button class="modal-close" onclick="closeQuickView()">✕</button><div id="quick-content"></div></div></div>
 <!-- Checkout -->
 <div class="modal-backdrop" id="checkout-modal" onclick="if(event.target===this)hideCheckout()"><div class="checkout-card"><button class="modal-close" onclick="hideCheckout()">✕</button><p class="eyebrow">ALMOST YOURS</p><h2>Delivery details</h2><form id="checkout-form"><div class="form-grid"><input name="customer_name" placeholder="Full name" required><input name="phone" placeholder="10-digit mobile number" pattern="[6-9][0-9]{9}" required><input name="email" type="email" placeholder="Email address (optional)"><input name="pincode" placeholder="6-digit PIN code" pattern="[0-9]{6}" required></div><textarea name="address" placeholder="House no., street, area, city, state" required></textarea><label>Payment method</label><select name="payment_method"><option value="online">Online payment</option><option value="cod">Cash on Delivery</option></select><button class="btn-gold full-btn" type="submit">PLACE MY ORDER ↗</button></form><p id="checkout-message"></p></div></div>
-<div class="toast" id="toast"></div>
+<a class="whatsapp-float" target="_blank" rel="noopener" href="https://wa.me/{{whatsapp_number}}?text=Hello%20USMANIYA%20AROMAS" aria-label="Chat on WhatsApp">☏ <span>WhatsApp</span></a><div class="toast" id="toast"></div>
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script><script src="/static/store.js"></script>
 </body></html>

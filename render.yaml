@@ -17,6 +17,8 @@ services:
         sync: false
       - key: SECRET_KEY
         generateValue: true
+      - key: WHATSAPP_BUSINESS_NUMBER
+        value: 919169433243
       - key: RAZORPAY_KEY_ID
         sync: false
       - key: RAZORPAY_KEY_SECRET

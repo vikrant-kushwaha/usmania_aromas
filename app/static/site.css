@@ -4,3 +4,39 @@
 @media(max-width:1050px){.main-nav{gap:15px}.category-grid{grid-template-columns:repeat(3,1fr)}.category-visual{height:160px}.product-grid{grid-template-columns:repeat(3,1fr)}.promo-band{grid-template-columns:1fr auto}.promo-bubbles{grid-column:1/-1;justify-content:flex-start}.hero-content{width:70%}}
 @media(max-width:760px){.announcement{font-size:8px;gap:8px}.site-header{height:72px;padding:0 4%}.mobile-menu-btn{display:block}.brand-lockup{min-width:0;gap:6px}.brand-lockup img{width:40px;height:40px}.brand-lockup b{font-size:13px}.brand-lockup small{font-size:6px}.main-nav{display:none}.header-actions{gap:4px}.header-actions .icon-btn{font-size:18px;padding:5px}.bag-btn{padding:10px;font-size:9px}.mobile-nav{position:fixed;top:106px;left:0;right:0;background:#fffdf9;z-index:25;padding:10px 7%;box-shadow:0 10px 20px #0002}.mobile-nav.open{display:grid}.mobile-nav a{padding:13px 0;border-bottom:1px solid var(--line);font-size:12px}.hero-slider{min-height:530px}.hero-content{width:90%;padding:65px 7%}.hero h1{font-size:43px}.hero-shade{background:linear-gradient(90deg,#0d0b09ed,#0d0b09a8 75%,#0d0b0970)}.hero-trust{flex-direction:column;gap:8px;margin-top:30px}.hero-caption{left:7%;right:7%}.benefit-bar{display:grid;grid-template-columns:1fr 1fr;text-align:center;font-size:8px;gap:15px}.section{padding:55px 5%}.section-heading{align-items:start;flex-direction:column;gap:10px}.section-heading h2{font-size:32px}.category-grid{grid-template-columns:repeat(2,1fr);gap:18px}.category-visual{height:175px}.promo-band{grid-template-columns:1fr;padding:38px 7%;gap:15px}.promo-band h2{font-size:29px}.promo-bubbles{justify-content:flex-start;flex-wrap:wrap}.promo-bubbles div{width:75px;height:75px}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.product-photo{height:190px}.product-meta{padding:12px}.product-meta h3{font-size:16px}.product-meta>small{font-size:7px}.product-price b{font-size:13px}.add-product-btn{font-size:8px;padding:10px}.shop-toolbar{align-items:flex-start;flex-direction:column}.filter-chips{flex-wrap:nowrap;overflow:auto;width:100%;padding-bottom:5px}.chip{white-space:nowrap}.editorial{grid-template-columns:1fr}.editorial-image{min-height:280px}.editorial-copy{padding:45px 8%}.promise-grid{grid-template-columns:1fr 1fr}.promise-grid>div:nth-child(2){border-right:0}.faq-section{grid-template-columns:1fr;gap:20px}.footer-main{grid-template-columns:1fr 1fr;padding:40px 6%}.footer-main>div:first-child{grid-column:1/-1}.footer-bottom{gap:10px;flex-direction:column}.quick-modal-card{grid-template-columns:1fr;padding:25px}.quick-image{height:220px}.checkout-card{padding:25px}.cart-drawer{padding:18px}.admin-layout{grid-template-columns:1fr}.admin-side{display:grid;grid-template-columns:repeat(3,1fr)}.admin-content{padding:18px}.admin-grid{grid-template-columns:1fr}}
 @media(max-width:390px){.brand-lockup b{font-size:11px}.header-actions{gap:0}.header-actions .icon-btn{font-size:16px}.product-photo{height:155px}.category-visual{height:145px}.hero h1{font-size:37px}}
+
+
+/* Customer authentication, account centre, bulk orders and WhatsApp */
+.auth-gate{position:fixed;inset:0;z-index:1000;background:rgba(13,10,7,.94);display:flex;align-items:center;justify-content:center;padding:18px}
+.auth-card{background:#fbf8f1;color:#20180e;width:min(440px,100%);padding:34px;border:1px solid #c7a15c;box-shadow:0 20px 80px #0008;text-align:center}
+.auth-card>img{width:74px;height:74px;object-fit:contain;margin-bottom:12px}
+.auth-card h2,.account-card h2{font:30px 'Playfair Display';margin:10px 0}
+.auth-card p:not(.eyebrow){font-size:13px;color:#766d60;line-height:1.6}
+.auth-card input,.account-card input,.account-card textarea{width:100%;padding:13px;margin:8px 0;border:1px solid #d8cdbb;background:white;font:14px 'DM Sans'}
+.demo-otp-hint{background:#efe5d1;padding:9px;color:#5b431d!important}
+#auth-message{min-height:22px;color:#8c6227;font-size:13px}
+body.auth-required{overflow:hidden}
+.account-btn{font-size:10px;letter-spacing:1px}
+.account-card{position:relative;background:#fffdf8;width:min(760px,96vw);max-height:88vh;overflow:auto;padding:30px}
+.account-tabs{display:flex;flex-wrap:wrap;gap:7px;border-bottom:1px solid #e6dece;padding:12px 0;margin-bottom:15px}
+.account-tabs button,.account-record button{border:1px solid #c5a46a;background:#fffaf0;padding:9px 12px;font-size:11px;cursor:pointer}
+.account-record{border:1px solid #e8dfd0;padding:13px;margin:10px 0;background:#fff}
+.account-record p{font-size:13px;color:#665d50}
+.account-record small{color:#776d60}
+#account-content form{max-width:540px;margin:12px 0}
+#account-content textarea{min-height:80px}
+#account-content label{display:block;font-size:12px}
+.bulk-order-section{display:grid;grid-template-columns:1.2fr .8fr;gap:40px;align-items:center;background:#18130e;color:#f6eddd}
+.bulk-order-section h2{font:42px 'Playfair Display';margin:10px 0}
+.bulk-copy>p:not(.eyebrow),.bulk-copy li{color:#d4c7b1;line-height:1.8;font-size:14px}
+.bulk-copy ul{padding-left:20px;margin:15px 0 25px}
+.bulk-card{background:linear-gradient(145deg,#c5a15d,#785323);color:#1b140b;min-height:270px;padding:34px;display:flex;flex-direction:column;justify-content:center;gap:14px;text-align:center}
+.bulk-card>span{font:64px 'Playfair Display';color:#fff3d6}
+.bulk-card b{font:24px 'Playfair Display'}
+.bulk-card small{line-height:1.7}
+.bulk-card a{font-size:11px;font-weight:bold;letter-spacing:1px}
+.whatsapp-float{position:fixed;z-index:30;right:22px;bottom:22px;background:#218c52;color:white;border-radius:30px;padding:13px 18px;box-shadow:0 5px 20px #0003;font-size:13px;font-weight:bold}
+.whatsapp-float span{margin-left:5px}
+.hero-slider{position:relative;overflow:hidden}
+.hero-slide{transition:opacity .9s ease,transform 1.2s ease}
+@media(max-width:700px){.bulk-order-section{grid-template-columns:1fr;gap:24px}.bulk-order-section h2{font-size:32px}.account-card{padding:22px 16px}.account-tabs button{font-size:10px;padding:8px}.whatsapp-float{right:12px;bottom:12px;padding:11px 14px}.account-btn{display:inline-block;font-size:9px;padding:8px 6px}}
