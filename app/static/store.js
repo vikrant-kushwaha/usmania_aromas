@@ -50,7 +50,7 @@ async function initializeAuth(){
 }
 document.getElementById('otp-phone-form').addEventListener('submit',async e=>{
   e.preventDefault();const phone=document.getElementById('login-phone').value.trim();const msg=document.getElementById('auth-message');msg.textContent='Sending demo OTP…';
-  try{const r=await fetch('/api/auth/request-otp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phone})}),d=await r.json();if(!r.ok)throw Error(d.detail);pendingLoginPhone=phone;document.getElementById('otp-verify-form').style.display='block';msg.textContent='Demo OTP generated. Use 1111.';}
+  try{const r=await fetch('/api/auth/request-otp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phone})}),d=await r.json();if(!r.ok)throw Error(d.detail);pendingLoginPhone=phone;document.getElementById('otp-verify-form').style.display='block';msg.textContent='Demo OTP pending, Use default one.';}
   catch(err){msg.textContent=err.message}
 });
 document.getElementById('otp-verify-form').addEventListener('submit',async e=>{
