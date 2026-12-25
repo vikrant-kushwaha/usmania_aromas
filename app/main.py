@@ -79,6 +79,7 @@ class Order(Base):
     discount = Column(Float, default=0)
     total = Column(Float, default=0)
     items_json = Column(Text, default="[]")
+    razorpay_order_id = Column(String(100), default="")
     created_at = Column(DateTime, default=datetime.utcnow)
 
 Base.metadata.create_all(bind=engine)
@@ -263,7 +264,7 @@ async def upload_image(kind:str,request:Request,file:UploadFile=File(...)):
     if kind=="logo" and (w<300 or h<80): raise HTTPException(400,"Logo minimum size: 300 x 80 px")
     if kind=="hero" and (w<1200 or h<400): raise HTTPException(400,"Hero banner minimum size: 1200 x 400 px")
     name=f"{kind}-{uuid.uuid4().hex}{ext}"; (UPLOADS/name).write_bytes(content)
-    db=SessionLocal(); set_setting(db,kind,f"/static/uploads/{name}"); db.commit(); db.close()
+    db=SessionLocal(); set_setting(db,"hero_image" if kind=="hero" else "logo",f"/static/uploads/{name}"); db.commit(); db.close()
     return {"ok":True,"url":f"/static/uploads/{name}","width":w,"height":h}
 
 @app.post("/api/checkout")
@@ -296,6 +297,7 @@ async def checkout(request:Request):
         client=razorpay.Client(auth=(key,secret))
         rz=client.order.create({"amount":int(round(total*100)),"currency":"INR","receipt":order.order_number})
         order.payment_status="awaiting_payment"
+        order.razorpay_order_id=rz["id"]
         db.add(order); db.commit()
         oid=order.id; db.close()
         return {"order_id":oid,"order_number":order.order_number,"total":total,"razorpay_order_id":rz["id"],"key":key}
@@ -314,6 +316,8 @@ async def verify_payment(request:Request):
     if not key or not hmac.compare_digest(expected,d.get("razorpay_signature","")): raise HTTPException(400,"Payment verification failed")
     db=SessionLocal(); order=db.query(Order).filter_by(id=d.get("order_id")).first()
     if not order: db.close(); raise HTTPException(404,"Order not found")
+    if order.razorpay_order_id != d.get("razorpay_order_id"): db.close(); raise HTTPException(400,"Payment order mismatch")
+    if order.payment_status == "paid": db.close(); return {"ok":True,"order_number":order.order_number}
     order.payment_status="paid"; order.order_status="confirmed"
     for item in json.loads(order.items_json):
         p=db.get(Product,item["product_id"])

@@ -11,7 +11,7 @@ A configurable storefront + admin MVP built with FastAPI, SQLAlchemy, Jinja temp
 - Cart quantity controls and automatic tier discount preview
 - Checkout form for pan-India delivery details
 - COD order creation and stock deduction
-- Razorpay order creation + signature verification backend endpoints
+- Razorpay Checkout popup, order creation and signature verification
 - PostgreSQL on Render, SQLite for local development
 
 ## Run locally
