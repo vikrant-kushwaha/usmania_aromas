@@ -559,9 +559,9 @@ async def create_review(pid:int,request:Request):
     if rating<1 or rating>5: raise HTTPException(400,"Select 1 to 5 stars.")
     db=SessionLocal(); user=db.get(User,request.session["user_id"])
     purchased=False
-    for o in db.query(Order).filter_by(user_id=user.id).all():
+    for o in db.query(Order).filter_by(user_id=user.id,order_status='delivered').all():
         if any(int(i.get("product_id",0))==pid for i in json.loads(o.items_json or "[]")): purchased=True
-    if not purchased: db.close(); raise HTTPException(403,"Reviews are available after purchasing this product.")
+    if not purchased: db.close(); raise HTTPException(403,"You can review this product after your order is delivered.")
     if db.query(ProductReview).filter_by(product_id=pid,user_id=user.id).first(): db.close(); raise HTTPException(409,"You have already reviewed this product.")
     db.add(ProductReview(product_id=pid,user_id=user.id,rating=rating,comment=str(d.get("comment",""))[:2000],approved=False)); db.commit(); db.close()
     return {"ok":True,"message":"Review submitted and will appear after admin approval."}
