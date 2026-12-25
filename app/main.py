@@ -1,14 +1,17 @@
-import os, uuid, hmac, hashlib, json
+import os, uuid, hmac, hashlib, json, logging, time, secrets, re
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 from fastapi import FastAPI, Request, Form, UploadFile, File, HTTPException
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, Column, Integer, String, Float, Boolean, Text, ForeignKey, DateTime, inspect as sa_inspect, text
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+from sqlalchemy.exc import SQLAlchemyError, OperationalError, IntegrityError
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -16,9 +19,15 @@ BASE = Path(__file__).resolve().parent
 UPLOADS = BASE / "static" / "uploads"
 UPLOADS.mkdir(parents=True, exist_ok=True)
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./usmaniya.db")
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+APP_ENV = os.getenv("APP_ENV", "development").lower()
+IS_PRODUCTION = APP_ENV == "production"
+connect_args = {"check_same_thread": False, "timeout": 30} if DATABASE_URL.startswith("sqlite") else {"connect_timeout": 10}
+engine_options = {"connect_args": connect_args, "pool_pre_ping": True, "pool_recycle": 1800}
+if not DATABASE_URL.startswith("sqlite"):
+    engine_options.update(pool_size=int(os.getenv("DB_POOL_SIZE", "5")), max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "5")), pool_timeout=int(os.getenv("DB_POOL_TIMEOUT", "20")))
+engine = create_engine(DATABASE_URL, **engine_options)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
 Base = declarative_base()
 
 class Category(Base):
@@ -168,8 +177,75 @@ class BroadcastNotification(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 Base.metadata.create_all(bind=engine)
-app = FastAPI(title="USMANIYA AROMAS")
-app.add_middleware(SessionMiddleware, secret_key=os.getenv("SECRET_KEY", "local-dev-secret-change-me"))
+
+# Structured application logging: never log OTPs, passwords, payment secrets or full addresses.
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logger = logging.getLogger("usmaniya_aromas")
+
+app = FastAPI(title="USMANIYA AROMAS", docs_url=None if IS_PRODUCTION else "/docs", redoc_url=None if IS_PRODUCTION else "/redoc")
+secret_key = os.getenv("SECRET_KEY", "")
+if IS_PRODUCTION and len(secret_key) < 32:
+    raise RuntimeError("Production requires SECRET_KEY with at least 32 characters")
+if not secret_key:
+    secret_key = secrets.token_urlsafe(48)
+app.add_middleware(SessionMiddleware, secret_key=secret_key, https_only=IS_PRODUCTION, same_site="lax", max_age=60*60*12)
+
+# Lightweight per-process rate limiter. For multi-instance production, replace with Redis-backed limits.
+_rate_buckets = {}
+def _rate_limited(key: str, limit: int, window: int = 60) -> bool:
+    now = time.time(); hits = [t for t in _rate_buckets.get(key, []) if now - t < window]
+    if len(hits) >= limit:
+        _rate_buckets[key] = hits; return True
+    hits.append(now); _rate_buckets[key] = hits
+    if len(_rate_buckets) > 5000:
+        for k in list(_rate_buckets)[:1000]: _rate_buckets.pop(k, None)
+    return False
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    client_ip = request.client.host if request.client else "unknown"
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+        if origin:
+            from urllib.parse import urlparse
+            if urlparse(origin).netloc.lower() != request.headers.get("host", "").lower():
+                return JSONResponse({"detail":"Invalid request origin"}, status_code=403)
+        length = request.headers.get("content-length")
+        if length and length.isdigit() and int(length) > 6 * 1024 * 1024:
+            return JSONResponse({"detail":"Request body too large"}, status_code=413)
+    if request.url.path in {"/api/auth/request-otp", "/api/auth/verify-otp", "/admin/login"}:
+        limit = 5 if request.url.path != "/admin/login" else 8
+        if _rate_limited(f"{request.url.path}:{client_ip}", limit):
+            return JSONResponse({"detail":"Too many attempts. Please try again later."}, status_code=429)
+    started = time.time()
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception("Unhandled request error path=%s method=%s", request.url.path, request.method)
+        response = JSONResponse({"detail":"Internal server error"}, status_code=500)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Content-Security-Policy", "default-src 'self' https: data:; img-src 'self' https: data:; style-src 'self' 'unsafe-inline' https:; script-src 'self' 'unsafe-inline' https:; frame-ancestors 'none';")
+    logger.info("request method=%s path=%s status=%s duration_ms=%d", request.method, request.url.path, response.status_code, int((time.time()-started)*1000))
+    return response
+
+@app.exception_handler(HTTPException)
+@app.exception_handler(StarletteHTTPException)
+async def http_error_handler(request: Request, exc):
+    return JSONResponse({"detail":exc.detail}, status_code=exc.status_code, headers=getattr(exc,"headers",None))
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse({"detail":"Invalid request data", "errors":exc.errors()}, status_code=422)
+
+@app.exception_handler(SQLAlchemyError)
+async def database_error_handler(request: Request, exc: SQLAlchemyError):
+    logger.exception("Database operation failed path=%s", request.url.path)
+    return JSONResponse({"detail":"A database error occurred. Please retry."}, status_code=503)
+
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 templates = Jinja2Templates(directory=BASE / "templates")
 
@@ -197,10 +273,10 @@ def slugify(value):
     import re
     return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-") + "-" + uuid.uuid4().hex[:5]
 
-def product_dict(p):
+def product_dict(p, db):
     return {"id":p.id,"name":p.name,"slug":p.slug,"category_id":p.category_id,
             "category":p.category.name if p.category else "Uncategorised",
-            "description":p.description,"notes":p.notes,"variants":[{"id":v.id,"label":v.label,"price":v.price,"sale_price":v.sale_price,"stock":v.stock} for v in SessionLocal().query(ProductVariant).filter_by(product_id=p.id,active=True).all()],"price":p.price,"sale_price":p.sale_price,
+            "description":p.description,"notes":p.notes,"variants":[{"id":v.id,"label":v.label,"price":v.price,"sale_price":v.sale_price,"stock":v.stock} for v in db.query(ProductVariant).filter_by(product_id=p.id,active=True).all()],"price":p.price,"sale_price":p.sale_price,
             "stock":p.stock,"sku":p.sku,"image":p.image,"active":p.active,"featured":p.featured,"is_demo":p.is_demo}
 
 def calculate_discount(db, qty, subtotal):
@@ -280,7 +356,7 @@ def home(request: Request):
     db=SessionLocal()
     product_rows=db.query(Product).filter_by(active=True).order_by(Product.featured.desc(),Product.id.desc()).all()
     data={"request":request,"categories":db.query(Category).filter_by(active=True).order_by(Category.sort_order).all(),
-          "products":product_rows,"store_products":[product_dict(p) for p in product_rows],
+          "products":product_rows,"store_products":[product_dict(p, db) for p in product_rows],
           "tiers":db.query(DiscountTier).filter_by(active=True).order_by(DiscountTier.min_qty).all(),
           "store_name":setting(db,"store_name","USMANIYA AROMAS"),"tagline":setting(db,"tagline","An Aroma Beyond Words"),
           "announcement":setting(db,"announcement",""),"hero_title":setting(db,"hero_title",""),
@@ -292,28 +368,53 @@ def home(request: Request):
 
 @app.post("/api/auth/request-otp")
 async def request_otp(request: Request):
-    data=await request.json()
-    phone="".join(ch for ch in str(data.get("phone","")) if ch.isdigit())[-10:]
-    if len(phone)!=10: raise HTTPException(400,"Enter a valid 10-digit mobile number.")
-    # Demo-only fixed OTP. Replace with an SMS provider before production.
-    request.session["pending_phone"]=phone
-    return {"ok":True,"message":"Demo OTP sent.","demo_otp":"1111"}
+    try: data = await request.json()
+    except Exception: raise HTTPException(400, "Invalid JSON body")
+    phone = re.sub(r"\D", "", str(data.get("phone", "")))[-10:]
+    if not re.fullmatch(r"[6-9]\d{9}", phone): raise HTTPException(400, "Enter a valid 10-digit Indian mobile number.")
+    # Production must integrate an SMS provider; never expose a fixed OTP in a production response.
+    if IS_PRODUCTION and not os.getenv("OTP_PROVIDER_CONFIGURED"):
+        raise HTTPException(503, "OTP service is not configured. Please contact the store.")
+    otp = os.getenv("DEMO_OTP", "1111") if not IS_PRODUCTION else None
+    request.session["pending_phone"] = phone
+    request.session["pending_otp_hash"] = hashlib.sha256(otp.encode()).hexdigest() if otp else None
+    request.session["otp_expires"] = int(time.time()) + 300
+    request.session["otp_attempts"] = 0
+    result = {"ok": True, "message": "OTP request accepted."}
+    if not IS_PRODUCTION: result["demo_otp"] = otp
+    return result
 
 @app.post("/api/auth/verify-otp")
 async def verify_otp(request: Request):
-    data=await request.json()
-    phone="".join(ch for ch in str(data.get("phone","")) if ch.isdigit())[-10:]
-    if len(phone)!=10 or str(data.get("otp",""))!="1111" or request.session.get("pending_phone")!=phone:
-        raise HTTPException(400,"Invalid mobile number or OTP.")
-    db=SessionLocal()
-    user=db.query(User).filter_by(phone=phone).first()
-    if not user:
-        user=User(phone=phone); db.add(user); db.commit(); db.refresh(user)
-    request.session["user_id"]=user.id
-    request.session["user_phone"]=user.phone
-    request.session.pop("pending_phone",None)
-    result={"ok":True,"user":{"id":user.id,"phone":user.phone,"name":user.name,"email":user.email}}
-    db.close(); return result
+    try: data = await request.json()
+    except Exception: raise HTTPException(400, "Invalid JSON body")
+    phone = re.sub(r"\D", "", str(data.get("phone", "")))[-10:]
+    otp = str(data.get("otp", ""))[:10]
+    expected_hash = request.session.get("pending_otp_hash")
+    if request.session.get("pending_phone") != phone or not expected_hash:
+        raise HTTPException(400, "Request a new OTP first.")
+    if int(time.time()) > int(request.session.get("otp_expires", 0)):
+        request.session.pop("pending_otp_hash", None); raise HTTPException(400, "OTP expired. Request a new one.")
+    attempts = int(request.session.get("otp_attempts", 0)) + 1
+    request.session["otp_attempts"] = attempts
+    if attempts > 5:
+        request.session.pop("pending_otp_hash", None); raise HTTPException(429, "Too many incorrect attempts. Request a new OTP.")
+    if not hmac.compare_digest(hashlib.sha256(otp.encode()).hexdigest(), expected_hash):
+        raise HTTPException(400, "Invalid mobile number or OTP.")
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter_by(phone=phone).first()
+        if not user:
+            user = User(phone=phone); db.add(user); db.commit(); db.refresh(user)
+        # Rotate session contents after authentication to reduce session fixation risk.
+        request.session.clear()
+        request.session["user_id"] = user.id
+        request.session["user_phone"] = user.phone
+        return {"ok": True, "user": {"id": user.id, "phone": user.phone, "name": user.name, "email": user.email}}
+    except Exception:
+        db.rollback(); raise
+    finally:
+        db.close()
 
 @app.get("/api/auth/me")
 def auth_me(request: Request):
@@ -331,9 +432,13 @@ def auth_logout(request: Request):
 
 def current_user(request: Request, db):
     uid=request.session.get("user_id")
-    if not uid: raise HTTPException(401,"Please login first.")
+    if not uid:
+        db.close()
+        raise HTTPException(401,"Please login first.")
     user=db.get(User,uid)
-    if not user: raise HTTPException(401,"Please login first.")
+    if not user:
+        db.close()
+        raise HTTPException(401,"Please login first.")
     return user
 
 @app.get("/api/account")
@@ -352,15 +457,19 @@ def account_data(request: Request):
 async def update_profile(request: Request):
     d=await request.json(); db=SessionLocal(); user=current_user(request,db)
     user.name=str(d.get("name","")).strip()[:160]; user.email=str(d.get("email","")).strip()[:160]
+    if user.email and not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,24}", user.email):
+        db.close(); raise HTTPException(400, "Enter a valid email address.")
     db.commit(); db.close(); return {"ok":True}
 
 @app.post("/api/account/addresses")
 async def add_address(request: Request):
     d=await request.json(); db=SessionLocal(); user=current_user(request,db)
-    if not d.get("address") or not d.get("pincode"): db.close(); raise HTTPException(400,"Address and PIN code are required.")
+    address=str(d.get("address", "")).strip(); pincode=str(d.get("pincode", "")).strip()
+    if not address or len(address)>1000 or not re.fullmatch(r"[1-9][0-9]{5}", pincode):
+        db.close(); raise HTTPException(400,"Enter a valid address and 6-digit Indian PIN code.")
     if d.get("is_default"): 
         for a in db.query(Address).filter_by(user_id=user.id): a.is_default=False
-    a=Address(user_id=user.id,label=d.get("label","Home"),recipient_name=d.get("recipient_name",user.name),phone=d.get("phone",user.phone),address=d["address"],pincode=d["pincode"],is_default=bool(d.get("is_default")))
+    a=Address(user_id=user.id,label=d.get("label","Home"),recipient_name=d.get("recipient_name",user.name),phone=d.get("phone",user.phone),address=address,pincode=pincode,is_default=bool(d.get("is_default")))
     db.add(a); db.commit(); db.close(); return {"ok":True}
 
 @app.delete("/api/account/addresses/{address_id}")
@@ -401,7 +510,7 @@ async def broadcast_notification(request: Request):
 def catalog():
     db=SessionLocal()
     result={"categories":[{"id":c.id,"name":c.name,"image":c.image} for c in db.query(Category).filter_by(active=True).order_by(Category.sort_order)],
-            "products":[product_dict(p) for p in db.query(Product).filter_by(active=True).all()],
+            "products":[product_dict(p, db) for p in db.query(Product).filter_by(active=True).all()],
             "tiers":[{"min_qty":t.min_qty,"discount_type":t.discount_type,"discount_value":t.discount_value,"label":t.label} for t in db.query(DiscountTier).filter_by(active=True).order_by(DiscountTier.min_qty)]}
     db.close(); return result
 
@@ -411,8 +520,15 @@ def admin_page(request: Request):
 
 @app.post("/admin/login")
 def login(request: Request, username: str=Form(...), password: str=Form(...)):
-    if username != os.getenv("ADMIN_USERNAME","admin") or password != os.getenv("ADMIN_PASSWORD","ChangeThisPassword123!"):
+    configured_user = os.getenv("ADMIN_USERNAME")
+    configured_password = os.getenv("ADMIN_PASSWORD")
+    if not configured_user or not configured_password:
+        logger.error("Admin login blocked: ADMIN_USERNAME/ADMIN_PASSWORD not configured")
+        return RedirectResponse("/admin?error=config", status_code=303)
+    if not hmac.compare_digest(username, configured_user) or not hmac.compare_digest(password, configured_password):
+        logger.warning("Admin authentication failed")
         return RedirectResponse("/admin?error=1",status_code=303)
+    request.session.clear()
     request.session["admin"]=True
     return RedirectResponse("/admin",status_code=303)
 
@@ -431,7 +547,9 @@ def product_reviews(pid:int):
 @app.post("/api/products/{pid}/reviews")
 async def create_review(pid:int,request:Request):
     if not request.session.get("user_id"): raise HTTPException(401,"Login required to review.")
-    d=await request.json(); rating=int(d.get("rating",0))
+    d=await request.json()
+    try: rating=int(d.get("rating",0))
+    except (TypeError, ValueError): raise HTTPException(400,"Select 1 to 5 stars.")
     if rating<1 or rating>5: raise HTTPException(400,"Select 1 to 5 stars.")
     db=SessionLocal(); user=db.get(User,request.session["user_id"])
     purchased=False
@@ -475,13 +593,20 @@ async def create_coupon(request:Request):
     code=str(d.get("code","")).strip().upper()
     if not code: db.close(); raise HTTPException(400,"Coupon code required")
     c=db.query(Coupon).filter_by(code=code).first() or Coupon(code=code)
-    c.discount_type=d.get("discount_type","percent"); c.discount_value=float(d.get("discount_value",0)); c.min_order=float(d.get("min_order",0)); c.active=bool(d.get("active",True))
+    c.discount_type=str(d.get("discount_type", "percent"))
+    try: c.discount_value=float(d.get("discount_value", 0)); c.min_order=float(d.get("min_order", 0))
+    except (TypeError, ValueError): db.close(); raise HTTPException(400, "Invalid coupon values")
+    if c.discount_type not in {"percent", "fixed"} or c.discount_value <= 0 or c.min_order < 0 or (c.discount_type == "percent" and c.discount_value > 100):
+        db.close(); raise HTTPException(400, "Coupon discount is outside allowed limits")
+    c.active=bool(d.get("active",True))
     db.add(c); db.commit(); db.close(); return {"ok":True}
 
 @app.post("/api/coupons/validate")
 async def validate_coupon(request:Request):
     d=await request.json(); db=SessionLocal(); c=db.query(Coupon).filter_by(code=str(d.get("code","")).upper(),active=True).first()
-    amount=float(d.get("subtotal",0))
+    try: amount=float(d.get("subtotal",0))
+    except (TypeError, ValueError): db.close(); raise HTTPException(400,"Invalid subtotal")
+    if amount < 0 or amount > 10000000: db.close(); raise HTTPException(400,"Invalid subtotal")
     if not c or amount<c.min_order: db.close(); raise HTTPException(400,"Coupon invalid or minimum order not reached")
     discount=amount*c.discount_value/100 if c.discount_type=="percent" else c.discount_value
     db.close(); return {"discount":min(discount,amount),"code":c.code}
@@ -500,14 +625,16 @@ def invoice(order_number:str,request:Request):
     db=SessionLocal(); user=current_user(request,db)
     o=db.query(Order).filter_by(order_number=order_number,user_id=user.id).first()
     if not o: db.close(); raise HTTPException(404,"Order not found")
-    html=f"<html><body><h1>USMANIYA AROMAS</h1><h2>Tax Invoice / Order {o.order_number}</h2><p>Customer: {o.customer_name}</p><p>{o.address}, {o.pincode}</p><p>GSTIN: Configure in Admin settings</p><p>Subtotal ₹{o.subtotal:.2f}</p><p>Discount ₹{o.discount:.2f}</p><h3>Total ₹{o.total:.2f}</h3><pre>{o.items_json}</pre></body></html>"
+    from html import escape
+    safe_items=escape(o.items_json or "[]")
+    html=f"<html><body><h1>USMANIYA AROMAS</h1><h2>Tax Invoice / Order {escape(o.order_number)}</h2><p>Customer: {escape(o.customer_name)}</p><p>{escape(o.address)}, {escape(o.pincode)}</p><p>GSTIN: Configure in Admin settings</p><p>Subtotal ₹{o.subtotal:.2f}</p><p>Discount ₹{o.discount:.2f}</p><h3>Total ₹{o.total:.2f}</h3><pre>{safe_items}</pre></body></html>"
     db.close(); return Response(html,media_type="text/html")
 
 @app.get("/api/admin/data")
 def admin_data(request: Request):
     require_admin(request); db=SessionLocal()
     data={"categories":[{"id":c.id,"name":c.name,"active":c.active,"sort_order":c.sort_order} for c in db.query(Category).all()],
-          "products":[product_dict(p) for p in db.query(Product).all()],
+          "products":[product_dict(p, db) for p in db.query(Product).all()],
           "tiers":[{"id":t.id,"min_qty":t.min_qty,"discount_type":t.discount_type,"discount_value":t.discount_value,"active":t.active,"label":t.label} for t in db.query(DiscountTier).order_by(DiscountTier.min_qty)],
           "orders":[{"id":o.id,"number":o.order_number,"customer":o.customer_name,"phone":o.phone,"total":o.total,"payment":o.payment_method,"status":o.order_status,"created":o.created_at.strftime("%d %b %Y")} for o in db.query(Order).order_by(Order.id.desc()).limit(100)],
           "settings":{k:setting(db,k,"") for k in ["store_name","tagline","announcement","hero_title","hero_subtitle","logo","hero_image","shipping_note","whatsapp_number"]}}
@@ -533,10 +660,15 @@ def delete_category(cid:int,request:Request):
 async def save_product(request:Request):
     require_admin(request); d=await request.json(); db=SessionLocal()
     p=db.get(Product,d.get("id")) if d.get("id") else Product()
-    p.name=d["name"].strip(); p.slug=p.slug if p.id else slugify(p.name)
-    p.category_id=d.get("category_id") or None; p.description=d.get("description",""); p.notes=d.get("notes","")
-    p.price=float(d["price"]); p.sale_price=float(d["sale_price"]) if d.get("sale_price") not in (None,"") else None
-    p.stock=int(d.get("stock",0)); p.sku=d.get("sku",""); p.image=d.get("image","")
+    name=str(d.get("name", "")).strip()
+    try: price=float(d.get("price")); sale_price=float(d["sale_price"]) if d.get("sale_price") not in (None, "") else None; stock=int(d.get("stock", 0))
+    except (TypeError, ValueError): db.close(); raise HTTPException(400, "Invalid product price or stock")
+    if not name or len(name)>180 or price<0 or (sale_price is not None and (sale_price<0 or sale_price>price)) or stock<0 or stock>1000000:
+        db.close(); raise HTTPException(400, "Product name, price, sale price or stock is invalid")
+    p.name=name; p.slug=p.slug if p.id else slugify(p.name)
+    p.category_id=d.get("category_id") or None; p.description=str(d.get("description", ""))[:5000]; p.notes=str(d.get("notes", ""))[:3000]
+    p.price=price; p.sale_price=sale_price
+    p.stock=stock; p.sku=str(d.get("sku", ""))[:80]; p.image=str(d.get("image", ""))[:500]
     p.active=bool(d.get("active",True)); p.featured=bool(d.get("featured",False)); p.is_demo=False
     db.add(p); db.flush()
     if "variants" in d:
@@ -583,7 +715,9 @@ async def upload_image(kind:str,request:Request,file:UploadFile=File(...)):
     try:
         from PIL import Image
         import io
+        im=Image.open(io.BytesIO(content)); im.verify()
         im=Image.open(io.BytesIO(content)); w,h=im.size
+        if im.format not in {"PNG", "JPEG", "WEBP"}: raise ValueError("Unsupported image format")
     except Exception: raise HTTPException(400,"Invalid image")
     if kind=="logo" and (w<300 or h<80): raise HTTPException(400,"Logo minimum size: 300 x 80 px")
     if kind=="hero" and (w<1200 or h<400): raise HTTPException(400,"Hero banner minimum size: 1200 x 400 px")
@@ -602,21 +736,26 @@ async def checkout(request:Request):
     required=["customer_name","phone","address","pincode","payment_method","items"]
     if any(not d.get(k) for k in required): raise HTTPException(400,"Please complete all required checkout fields.")
     if d["payment_method"] not in ["cod","online"]: raise HTTPException(400,"Invalid payment method")
+    if len(d["customer_name"])>160 or len(d["address"])>1000 or not re.fullmatch(r"[1-9][0-9]{5}", str(d["pincode"])) or not re.fullmatch(r"[6-9][0-9]{9}", re.sub(r"\D", "", str(d["phone"]))[-10:]):
+        raise HTTPException(400,"Please enter valid customer, mobile, address and PIN code details.")
+    if not isinstance(d["items"], list) or len(d["items"])>50: raise HTTPException(400,"Invalid cart items")
     db=SessionLocal(); items=[]; subtotal=0; qty=0
     for item in d["items"]:
         p=db.get(Product,int(item["product_id"]))
         q=int(item.get("quantity",0))
         if not p or not p.active or q<1: continue
-        if q>p.stock: db.close(); raise HTTPException(400,f"Only {p.stock} units available for {p.name}")
         variant_id=item.get("variant_id")
-        variant=db.get(ProductVariant,int(variant_id)) if variant_id else None
+        try: variant=db.get(ProductVariant,int(variant_id)) if variant_id else None
+        except (TypeError, ValueError): db.close(); raise HTTPException(400,"Invalid product size.")
         if variant and variant.product_id != p.id: db.close(); raise HTTPException(400,"Invalid product size.")
         if variant:
             if q>variant.stock: db.close(); raise HTTPException(400,f"Only {variant.stock} units available.")
             unit=variant.sale_price if variant.sale_price is not None else variant.price
-            variant.stock-=q
+            if not variant.active: db.close(); raise HTTPException(400,"Selected size is unavailable.")
+            variant.stock -= q
             variant_label=variant.label
         else:
+            if q>p.stock: db.close(); raise HTTPException(400,f"Only {p.stock} units available for {p.name}")
             unit=p.sale_price if p.sale_price is not None else p.price
             p.stock-=q
             variant_label=""
@@ -642,8 +781,6 @@ async def checkout(request:Request):
         oid=order.id; db.close()
         return {"order_id":oid,"order_number":order.order_number,"total":total,"razorpay_order_id":rz["id"],"key":key}
     db.add(order)
-    for item in items:
-        p=db.get(Product,item["product_id"]); p.stock-=item["quantity"]
     db.commit(); result={"ok":True,"order_number":order.order_number,"total":total,"discount":discount,"discount_label":label}
     db.close(); return result
 
@@ -651,18 +788,27 @@ async def checkout(request:Request):
 async def verify_payment(request:Request):
     d=await request.json()
     key=os.getenv("RAZORPAY_KEY_SECRET","")
+    if not all(isinstance(d.get(k), str) and 1 <= len(d[k]) <= 128 for k in ["razorpay_order_id", "razorpay_payment_id", "razorpay_signature"]):
+        raise HTTPException(400, "Invalid payment verification data")
+    try: order_id=int(d.get("order_id"))
+    except (TypeError, ValueError): raise HTTPException(400, "Invalid order reference")
     msg=f'{d.get("razorpay_order_id","")}|{d.get("razorpay_payment_id","")}'.encode()
     expected=hmac.new(key.encode(),msg,hashlib.sha256).hexdigest()
     if not key or not hmac.compare_digest(expected,d.get("razorpay_signature","")): raise HTTPException(400,"Payment verification failed")
-    db=SessionLocal(); order=db.query(Order).filter_by(id=d.get("order_id")).first()
+    db=SessionLocal(); order=db.query(Order).filter_by(id=order_id).first()
     if not order: db.close(); raise HTTPException(404,"Order not found")
+    if order.user_id != request.session.get("user_id"):
+        db.close(); raise HTTPException(403, "You cannot verify another customer's order.")
     if order.razorpay_order_id != d.get("razorpay_order_id"): db.close(); raise HTTPException(400,"Payment order mismatch")
     if order.payment_status == "paid": db.close(); return {"ok":True,"order_number":order.order_number}
     order.payment_status="paid"; order.order_status="confirmed"
-    for item in json.loads(order.items_json):
-        p=db.get(Product,item["product_id"])
-        if p: p.stock=max(0,p.stock-item["quantity"])
     db.commit(); result={"ok":True,"order_number":order.order_number}; db.close(); return result
 
 @app.get("/health")
-def health(): return {"status":"ok"}
+def health():
+    try:
+        with engine.connect() as conn: conn.execute(text("SELECT 1"))
+        return {"status":"ok", "database":"ok"}
+    except SQLAlchemyError:
+        logger.exception("Health check database failure")
+        raise HTTPException(503, "Database unavailable")
