@@ -1,0 +1,324 @@
+import os, uuid, hmac, hashlib, json
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+from fastapi import FastAPI, Request, Form, UploadFile, File, HTTPException
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.middleware.sessions import SessionMiddleware
+from sqlalchemy import create_engine, Column, Integer, String, Float, Boolean, Text, ForeignKey, DateTime
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+from passlib.context import CryptContext
+from dotenv import load_dotenv
+
+load_dotenv()
+BASE = Path(__file__).resolve().parent
+UPLOADS = BASE / "static" / "uploads"
+UPLOADS.mkdir(parents=True, exist_ok=True)
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./usmaniya.db")
+connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+Base = declarative_base()
+pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+class Category(Base):
+    __tablename__ = "categories"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), unique=True, nullable=False)
+    slug = Column(String(120), unique=True, nullable=False)
+    image = Column(String(500), default="")
+    active = Column(Boolean, default=True)
+    sort_order = Column(Integer, default=0)
+
+class Product(Base):
+    __tablename__ = "products"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(180), nullable=False)
+    slug = Column(String(200), unique=True, nullable=False)
+    category_id = Column(Integer, ForeignKey("categories.id"), nullable=True)
+    description = Column(Text, default="")
+    price = Column(Float, nullable=False, default=0)
+    sale_price = Column(Float, nullable=True)
+    stock = Column(Integer, default=0)
+    sku = Column(String(80), default="")
+    image = Column(String(500), default="")
+    active = Column(Boolean, default=True)
+    featured = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    category = relationship("Category")
+
+class DiscountTier(Base):
+    __tablename__ = "discount_tiers"
+    id = Column(Integer, primary_key=True)
+    min_qty = Column(Integer, nullable=False)
+    discount_type = Column(String(20), default="percent") # percent or fixed
+    discount_value = Column(Float, nullable=False)
+    active = Column(Boolean, default=True)
+    label = Column(String(160), default="")
+
+class StoreSetting(Base):
+    __tablename__ = "settings"
+    key = Column(String(100), primary_key=True)
+    value = Column(Text, default="")
+
+class Order(Base):
+    __tablename__ = "orders"
+    id = Column(Integer, primary_key=True)
+    order_number = Column(String(40), unique=True, nullable=False)
+    customer_name = Column(String(160), nullable=False)
+    phone = Column(String(20), nullable=False)
+    email = Column(String(160), default="")
+    address = Column(Text, nullable=False)
+    pincode = Column(String(10), nullable=False)
+    payment_method = Column(String(20), nullable=False)
+    payment_status = Column(String(30), default="pending")
+    order_status = Column(String(30), default="new")
+    subtotal = Column(Float, default=0)
+    discount = Column(Float, default=0)
+    total = Column(Float, default=0)
+    items_json = Column(Text, default="[]")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+Base.metadata.create_all(bind=engine)
+app = FastAPI(title="USMANIYA AROMAS")
+app.add_middleware(SessionMiddleware, secret_key=os.getenv("SECRET_KEY", "local-dev-secret-change-me"))
+app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+templates = Jinja2Templates(directory=BASE / "templates")
+
+def db_session():
+    db = SessionLocal()
+    try: yield db
+    finally: db.close()
+
+def setting(db, key, default=""):
+    row = db.get(StoreSetting, key)
+    return row.value if row else default
+
+def set_setting(db, key, value):
+    row = db.get(StoreSetting, key)
+    if not row: row = StoreSetting(key=key); db.add(row)
+    row.value = value
+
+def admin_ok(request):
+    return bool(request.session.get("admin"))
+
+def require_admin(request):
+    if not admin_ok(request): raise HTTPException(status_code=401, detail="Admin login required")
+
+def slugify(value):
+    import re
+    return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-") + "-" + uuid.uuid4().hex[:5]
+
+def product_dict(p):
+    return {"id":p.id,"name":p.name,"slug":p.slug,"category_id":p.category_id,
+            "category":p.category.name if p.category else "Uncategorised",
+            "description":p.description,"price":p.price,"sale_price":p.sale_price,
+            "stock":p.stock,"sku":p.sku,"image":p.image,"active":p.active,"featured":p.featured}
+
+def calculate_discount(db, qty, subtotal):
+    tiers = db.query(DiscountTier).filter(DiscountTier.active == True).order_by(DiscountTier.min_qty.desc()).all()
+    for tier in tiers:
+        if qty >= tier.min_qty:
+            amount = subtotal * tier.discount_value / 100 if tier.discount_type == "percent" else tier.discount_value
+            return min(round(amount,2), subtotal), tier.label or f"{tier.discount_value:g}{'%' if tier.discount_type=='percent' else ' off'}"
+    return 0, ""
+
+@app.on_event("startup")
+def seed():
+    db = SessionLocal()
+    if db.query(Category).count() == 0:
+        for i,n in enumerate(["Attar","Perfume","Bakhoor","Scented Candles","Room Freshener","Car Freshener"]):
+            db.add(Category(name=n, slug=slugify(n), sort_order=i))
+    if db.query(DiscountTier).count() == 0:
+        db.add_all([
+            DiscountTier(min_qty=2, discount_type="percent", discount_value=5, label="Buy 2 and save 5%"),
+            DiscountTier(min_qty=3, discount_type="percent", discount_value=10, label="Buy 3 and save 10%"),
+            DiscountTier(min_qty=5, discount_type="percent", discount_value=15, label="Buy 5 and save 15%")
+        ])
+    defaults = {"store_name":"USMANIYA AROMAS","tagline":"An Aroma Beyond Words",
+                "announcement":"Discover your signature fragrance",
+                "hero_title":"A Fragrance That Becomes Your Signature",
+                "hero_subtitle":"Explore premium attars, perfumes and home fragrances.",
+                "logo":"/static/brand-mark.svg","hero_image":"/static/hero.svg",
+                "shipping_note":"Pan-India delivery | Secure checkout"}
+    for k,v in defaults.items():
+        if not db.get(StoreSetting,k): set_setting(db,k,v)
+    db.commit(); db.close()
+
+@app.get("/", response_class=HTMLResponse)
+def home(request: Request):
+    db=SessionLocal()
+    data={"request":request,"categories":db.query(Category).filter_by(active=True).order_by(Category.sort_order).all(),
+          "products":db.query(Product).filter_by(active=True).order_by(Product.featured.desc(),Product.id.desc()).all(),
+          "tiers":db.query(DiscountTier).filter_by(active=True).order_by(DiscountTier.min_qty).all(),
+          "store_name":setting(db,"store_name","USMANIYA AROMAS"),"tagline":setting(db,"tagline","An Aroma Beyond Words"),
+          "announcement":setting(db,"announcement",""),"hero_title":setting(db,"hero_title",""),
+          "hero_subtitle":setting(db,"hero_subtitle",""),"logo":setting(db,"logo","/static/brand-mark.svg"),
+          "hero_image":setting(db,"hero_image","/static/hero.svg"),"shipping_note":setting(db,"shipping_note","")}
+    db.close()
+    return templates.TemplateResponse("index.html",data)
+
+@app.get("/api/catalog")
+def catalog():
+    db=SessionLocal()
+    result={"categories":[{"id":c.id,"name":c.name,"image":c.image} for c in db.query(Category).filter_by(active=True).order_by(Category.sort_order)],
+            "products":[product_dict(p) for p in db.query(Product).filter_by(active=True).all()],
+            "tiers":[{"min_qty":t.min_qty,"discount_type":t.discount_type,"discount_value":t.discount_value,"label":t.label} for t in db.query(DiscountTier).filter_by(active=True).order_by(DiscountTier.min_qty)]}
+    db.close(); return result
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin_page(request: Request):
+    return templates.TemplateResponse("admin.html", {"request":request,"logged_in":admin_ok(request)})
+
+@app.post("/admin/login")
+def login(request: Request, username: str=Form(...), password: str=Form(...)):
+    if username != os.getenv("ADMIN_USERNAME","admin") or password != os.getenv("ADMIN_PASSWORD","ChangeThisPassword123!"):
+        return RedirectResponse("/admin?error=1",status_code=303)
+    request.session["admin"]=True
+    return RedirectResponse("/admin",status_code=303)
+
+@app.post("/admin/logout")
+def logout(request: Request):
+    request.session.clear(); return RedirectResponse("/admin",status_code=303)
+
+@app.get("/api/admin/data")
+def admin_data(request: Request):
+    require_admin(request); db=SessionLocal()
+    data={"categories":[{"id":c.id,"name":c.name,"active":c.active,"sort_order":c.sort_order} for c in db.query(Category).all()],
+          "products":[product_dict(p) for p in db.query(Product).all()],
+          "tiers":[{"id":t.id,"min_qty":t.min_qty,"discount_type":t.discount_type,"discount_value":t.discount_value,"active":t.active,"label":t.label} for t in db.query(DiscountTier).order_by(DiscountTier.min_qty)],
+          "orders":[{"id":o.id,"number":o.order_number,"customer":o.customer_name,"phone":o.phone,"total":o.total,"payment":o.payment_method,"status":o.order_status,"created":o.created_at.strftime("%d %b %Y")} for o in db.query(Order).order_by(Order.id.desc()).limit(100)],
+          "settings":{k:setting(db,k,"") for k in ["store_name","tagline","announcement","hero_title","hero_subtitle","logo","hero_image","shipping_note"]}}
+    db.close(); return data
+
+@app.post("/api/admin/categories")
+async def save_category(request:Request):
+    require_admin(request); d=await request.json(); db=SessionLocal()
+    c=db.get(Category,d.get("id")) if d.get("id") else Category()
+    c.name=d["name"].strip(); c.slug=c.slug if c.id else slugify(c.name)
+    c.active=bool(d.get("active",True)); c.sort_order=int(d.get("sort_order",0))
+    db.add(c); db.commit(); db.close(); return {"ok":True}
+
+@app.delete("/api/admin/categories/{cid}")
+def delete_category(cid:int,request:Request):
+    require_admin(request); db=SessionLocal(); c=db.get(Category,cid)
+    if c:
+        if db.query(Product).filter_by(category_id=cid).count(): raise HTTPException(400,"Move or delete category products first.")
+        db.delete(c); db.commit()
+    db.close(); return {"ok":True}
+
+@app.post("/api/admin/products")
+async def save_product(request:Request):
+    require_admin(request); d=await request.json(); db=SessionLocal()
+    p=db.get(Product,d.get("id")) if d.get("id") else Product()
+    p.name=d["name"].strip(); p.slug=p.slug if p.id else slugify(p.name)
+    p.category_id=d.get("category_id") or None; p.description=d.get("description","")
+    p.price=float(d["price"]); p.sale_price=float(d["sale_price"]) if d.get("sale_price") not in (None,"") else None
+    p.stock=int(d.get("stock",0)); p.sku=d.get("sku",""); p.image=d.get("image","")
+    p.active=bool(d.get("active",True)); p.featured=bool(d.get("featured",False))
+    db.add(p); db.commit(); db.close(); return {"ok":True}
+
+@app.delete("/api/admin/products/{pid}")
+def delete_product(pid:int,request:Request):
+    require_admin(request); db=SessionLocal(); p=db.get(Product,pid)
+    if p: db.delete(p); db.commit()
+    db.close(); return {"ok":True}
+
+@app.post("/api/admin/tiers")
+async def save_tier(request:Request):
+    require_admin(request); d=await request.json(); db=SessionLocal()
+    t=db.get(DiscountTier,d.get("id")) if d.get("id") else DiscountTier()
+    t.min_qty=int(d["min_qty"]); t.discount_type=d["discount_type"]
+    t.discount_value=float(d["discount_value"]); t.label=d.get("label","")
+    t.active=bool(d.get("active",True)); db.add(t); db.commit(); db.close(); return {"ok":True}
+
+@app.delete("/api/admin/tiers/{tid}")
+def delete_tier(tid:int,request:Request):
+    require_admin(request); db=SessionLocal(); t=db.get(DiscountTier,tid)
+    if t: db.delete(t); db.commit()
+    db.close(); return {"ok":True}
+
+@app.post("/api/admin/settings")
+async def save_settings(request:Request):
+    require_admin(request); d=await request.json(); db=SessionLocal()
+    for k,v in d.items():
+        if k in ["store_name","tagline","announcement","hero_title","hero_subtitle","shipping_note"]: set_setting(db,k,str(v))
+    db.commit(); db.close(); return {"ok":True}
+
+@app.post("/api/admin/upload/{kind}")
+async def upload_image(kind:str,request:Request,file:UploadFile=File(...)):
+    require_admin(request)
+    if kind not in ["logo","hero"]: raise HTTPException(400,"Invalid image type")
+    ext=Path(file.filename or "").suffix.lower()
+    if ext not in [".png",".jpg",".jpeg",".webp"]: raise HTTPException(400,"Use PNG, JPG or WEBP")
+    content=await file.read()
+    if len(content)>5*1024*1024: raise HTTPException(400,"Maximum image size is 5 MB")
+    try:
+        from PIL import Image
+        import io
+        im=Image.open(io.BytesIO(content)); w,h=im.size
+    except Exception: raise HTTPException(400,"Invalid image")
+    if kind=="logo" and (w<300 or h<80): raise HTTPException(400,"Logo minimum size: 300 x 80 px")
+    if kind=="hero" and (w<1200 or h<400): raise HTTPException(400,"Hero banner minimum size: 1200 x 400 px")
+    name=f"{kind}-{uuid.uuid4().hex}{ext}"; (UPLOADS/name).write_bytes(content)
+    db=SessionLocal(); set_setting(db,kind,f"/static/uploads/{name}"); db.commit(); db.close()
+    return {"ok":True,"url":f"/static/uploads/{name}","width":w,"height":h}
+
+@app.post("/api/checkout")
+async def checkout(request:Request):
+    d=await request.json()
+    required=["customer_name","phone","address","pincode","payment_method","items"]
+    if any(not d.get(k) for k in required): raise HTTPException(400,"Please complete all required checkout fields.")
+    if d["payment_method"] not in ["cod","online"]: raise HTTPException(400,"Invalid payment method")
+    db=SessionLocal(); items=[]; subtotal=0; qty=0
+    for item in d["items"]:
+        p=db.get(Product,int(item["product_id"]))
+        q=int(item.get("quantity",0))
+        if not p or not p.active or q<1: continue
+        if q>p.stock: db.close(); raise HTTPException(400,f"Only {p.stock} units available for {p.name}")
+        unit=p.sale_price if p.sale_price is not None else p.price
+        subtotal+=unit*q; qty+=q
+        items.append({"product_id":p.id,"name":p.name,"quantity":q,"unit_price":unit})
+    if not items: db.close(); raise HTTPException(400,"Your cart is empty")
+    discount,label=calculate_discount(db,qty,subtotal)
+    total=round(subtotal-discount,2)
+    order=Order(order_number="UA-"+datetime.now().strftime("%y%m%d")+"-"+uuid.uuid4().hex[:6].upper(),
+                customer_name=d["customer_name"],phone=d["phone"],email=d.get("email",""),
+                address=d["address"],pincode=d["pincode"],payment_method=d["payment_method"],
+                payment_status="pending",order_status="new",subtotal=subtotal,discount=discount,total=total,
+                items_json=json.dumps(items))
+    if d["payment_method"]=="online":
+        key=os.getenv("RAZORPAY_KEY_ID"); secret=os.getenv("RAZORPAY_KEY_SECRET")
+        if not key or not secret: db.close(); raise HTTPException(503,"Online payment is not configured yet. Please use COD or contact the store.")
+        import razorpay
+        client=razorpay.Client(auth=(key,secret))
+        rz=client.order.create({"amount":int(round(total*100)),"currency":"INR","receipt":order.order_number})
+        order.payment_status="awaiting_payment"
+        db.add(order); db.commit()
+        oid=order.id; db.close()
+        return {"order_id":oid,"order_number":order.order_number,"total":total,"razorpay_order_id":rz["id"],"key":key}
+    db.add(order)
+    for item in items:
+        p=db.get(Product,item["product_id"]); p.stock-=item["quantity"]
+    db.commit(); result={"ok":True,"order_number":order.order_number,"total":total,"discount":discount,"discount_label":label}
+    db.close(); return result
+
+@app.post("/api/payment/verify")
+async def verify_payment(request:Request):
+    d=await request.json()
+    key=os.getenv("RAZORPAY_KEY_SECRET","")
+    msg=f'{d.get("razorpay_order_id","")}|{d.get("razorpay_payment_id","")}'.encode()
+    expected=hmac.new(key.encode(),msg,hashlib.sha256).hexdigest()
+    if not key or not hmac.compare_digest(expected,d.get("razorpay_signature","")): raise HTTPException(400,"Payment verification failed")
+    db=SessionLocal(); order=db.query(Order).filter_by(id=d.get("order_id")).first()
+    if not order: db.close(); raise HTTPException(404,"Order not found")
+    order.payment_status="paid"; order.order_status="confirmed"
+    for item in json.loads(order.items_json):
+        p=db.get(Product,item["product_id"])
+        if p: p.stock=max(0,p.stock-item["quantity"])
+    db.commit(); result={"ok":True,"order_number":order.order_number}; db.close(); return result
+
+@app.get("/health")
+def health(): return {"status":"ok"}
