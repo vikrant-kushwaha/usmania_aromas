@@ -37,6 +37,8 @@ class Product(Base):
     slug = Column(String(200), unique=True, nullable=False)
     category_id = Column(Integer, ForeignKey("categories.id"), nullable=True)
     description = Column(Text, default="")
+    notes = Column(Text, default="")
+    sizes_json = Column(Text, default="[]")
     price = Column(Float, nullable=False, default=0)
     sale_price = Column(Float, nullable=True)
     stock = Column(Integer, default=0)
@@ -47,6 +49,62 @@ class Product(Base):
     is_demo = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     category = relationship("Category")
+
+
+class ProductVariant(Base):
+    __tablename__ = "product_variants"
+    id = Column(Integer, primary_key=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
+    label = Column(String(80), nullable=False)
+    price = Column(Float, nullable=False, default=0)
+    sale_price = Column(Float, nullable=True)
+    stock = Column(Integer, default=0)
+    sku = Column(String(80), default="")
+    active = Column(Boolean, default=True)
+
+class ProductReview(Base):
+    __tablename__ = "product_reviews"
+    id = Column(Integer, primary_key=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=True)
+    rating = Column(Integer, nullable=False)
+    comment = Column(Text, default="")
+    approved = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class WishlistItem(Base):
+    __tablename__ = "wishlist_items"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
+
+class Coupon(Base):
+    __tablename__ = "coupons"
+    id = Column(Integer, primary_key=True)
+    code = Column(String(40), unique=True, nullable=False)
+    discount_type = Column(String(20), default="percent")
+    discount_value = Column(Float, default=0)
+    min_order = Column(Float, default=0)
+    active = Column(Boolean, default=True)
+    expires_at = Column(DateTime, nullable=True)
+
+class ShippingRule(Base):
+    __tablename__ = "shipping_rules"
+    id = Column(Integer, primary_key=True)
+    pincode_prefix = Column(String(10), default="")
+    charge = Column(Float, default=0)
+    min_order_free = Column(Float, default=0)
+    active = Column(Boolean, default=True)
+
+class ReturnRequest(Base):
+    __tablename__ = "return_requests"
+    id = Column(Integer, primary_key=True)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    reason = Column(Text, default="")
+    status = Column(String(30), default="requested")
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 class DiscountTier(Base):
     __tablename__ = "discount_tiers"
@@ -142,7 +200,7 @@ def slugify(value):
 def product_dict(p):
     return {"id":p.id,"name":p.name,"slug":p.slug,"category_id":p.category_id,
             "category":p.category.name if p.category else "Uncategorised",
-            "description":p.description,"price":p.price,"sale_price":p.sale_price,
+            "description":p.description,"notes":p.notes,"variants":[{"id":v.id,"label":v.label,"price":v.price,"sale_price":v.sale_price,"stock":v.stock} for v in SessionLocal().query(ProductVariant).filter_by(product_id=p.id,active=True).all()],"price":p.price,"sale_price":p.sale_price,
             "stock":p.stock,"sku":p.sku,"image":p.image,"active":p.active,"featured":p.featured,"is_demo":p.is_demo}
 
 def calculate_discount(db, qty, subtotal):
@@ -157,6 +215,9 @@ def calculate_discount(db, qty, subtotal):
 def seed():
     # Lightweight schema migration for an earlier starter database.
     product_columns = {col["name"] for col in sa_inspect(engine).get_columns("products")}
+    with engine.begin() as conn:
+        if "notes" not in product_columns: conn.execute(text("ALTER TABLE products ADD COLUMN notes TEXT DEFAULT ''"))
+        if "sizes_json" not in product_columns: conn.execute(text("ALTER TABLE products ADD COLUMN sizes_json TEXT DEFAULT '[]'"))
     if "is_demo" not in product_columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE products ADD COLUMN is_demo BOOLEAN DEFAULT FALSE"))
@@ -359,6 +420,89 @@ def login(request: Request, username: str=Form(...), password: str=Form(...)):
 def logout(request: Request):
     request.session.clear(); return RedirectResponse("/admin",status_code=303)
 
+
+@app.get("/api/products/{pid}/reviews")
+def product_reviews(pid:int):
+    db=SessionLocal()
+    rows=db.query(ProductReview).filter_by(product_id=pid,approved=True).order_by(ProductReview.id.desc()).all()
+    out=[{"rating":r.rating,"comment":r.comment,"created_at":r.created_at.strftime("%d %b %Y")} for r in rows]
+    db.close(); return out
+
+@app.post("/api/products/{pid}/reviews")
+async def create_review(pid:int,request:Request):
+    if not request.session.get("user_id"): raise HTTPException(401,"Login required to review.")
+    d=await request.json(); rating=int(d.get("rating",0))
+    if rating<1 or rating>5: raise HTTPException(400,"Select 1 to 5 stars.")
+    db=SessionLocal(); user=db.get(User,request.session["user_id"])
+    purchased=False
+    for o in db.query(Order).filter_by(user_id=user.id).all():
+        if any(int(i.get("product_id",0))==pid for i in json.loads(o.items_json or "[]")): purchased=True
+    if not purchased: db.close(); raise HTTPException(403,"Reviews are available after purchasing this product.")
+    if db.query(ProductReview).filter_by(product_id=pid,user_id=user.id).first(): db.close(); raise HTTPException(409,"You have already reviewed this product.")
+    db.add(ProductReview(product_id=pid,user_id=user.id,rating=rating,comment=str(d.get("comment",""))[:2000],approved=False)); db.commit(); db.close()
+    return {"ok":True,"message":"Review submitted and will appear after admin approval."}
+
+@app.get("/api/account/wishlist")
+def get_wishlist(request:Request):
+    db=SessionLocal(); user=current_user(request,db)
+    rows=db.query(WishlistItem).filter_by(user_id=user.id).all()
+    out=[r.product_id for r in rows]; db.close(); return {"product_ids":out}
+
+@app.post("/api/account/wishlist/{pid}")
+def toggle_wishlist(pid:int,request:Request):
+    db=SessionLocal(); user=current_user(request,db)
+    row=db.query(WishlistItem).filter_by(user_id=user.id,product_id=pid).first()
+    if row: db.delete(row); added=False
+    else: db.add(WishlistItem(user_id=user.id,product_id=pid)); added=True
+    db.commit(); db.close(); return {"added":added}
+
+@app.post("/api/admin/reviews/{rid}/approve")
+def approve_review(rid:int,request:Request):
+    require_admin(request); db=SessionLocal(); r=db.get(ProductReview,rid)
+    if not r: db.close(); raise HTTPException(404,"Review not found")
+    r.approved=True; db.commit(); db.close(); return {"ok":True}
+
+@app.get("/api/admin/reviews")
+def admin_reviews(request:Request):
+    require_admin(request); db=SessionLocal()
+    rows=db.query(ProductReview).order_by(ProductReview.id.desc()).all()
+    out=[{"id":r.id,"product_id":r.product_id,"rating":r.rating,"comment":r.comment,"approved":r.approved} for r in rows]
+    db.close(); return out
+
+@app.post("/api/admin/coupons")
+async def create_coupon(request:Request):
+    require_admin(request); d=await request.json(); db=SessionLocal()
+    code=str(d.get("code","")).strip().upper()
+    if not code: db.close(); raise HTTPException(400,"Coupon code required")
+    c=db.query(Coupon).filter_by(code=code).first() or Coupon(code=code)
+    c.discount_type=d.get("discount_type","percent"); c.discount_value=float(d.get("discount_value",0)); c.min_order=float(d.get("min_order",0)); c.active=bool(d.get("active",True))
+    db.add(c); db.commit(); db.close(); return {"ok":True}
+
+@app.post("/api/coupons/validate")
+async def validate_coupon(request:Request):
+    d=await request.json(); db=SessionLocal(); c=db.query(Coupon).filter_by(code=str(d.get("code","")).upper(),active=True).first()
+    amount=float(d.get("subtotal",0))
+    if not c or amount<c.min_order: db.close(); raise HTTPException(400,"Coupon invalid or minimum order not reached")
+    discount=amount*c.discount_value/100 if c.discount_type=="percent" else c.discount_value
+    db.close(); return {"discount":min(discount,amount),"code":c.code}
+
+@app.post("/api/account/returns")
+async def request_return(request:Request):
+    d=await request.json(); db=SessionLocal(); user=current_user(request,db)
+    order=db.query(Order).filter_by(order_number=d.get("order_number"),user_id=user.id).first()
+    if not order: db.close(); raise HTTPException(404,"Order not found")
+    db.add(ReturnRequest(order_id=order.id,user_id=user.id,reason=str(d.get("reason",""))[:1500]))
+    db.commit(); db.close(); return {"ok":True,"message":"Return request submitted."}
+
+@app.get("/api/account/invoice/{order_number}")
+def invoice(order_number:str,request:Request):
+    from fastapi.responses import Response
+    db=SessionLocal(); user=current_user(request,db)
+    o=db.query(Order).filter_by(order_number=order_number,user_id=user.id).first()
+    if not o: db.close(); raise HTTPException(404,"Order not found")
+    html=f"<html><body><h1>USMANIYA AROMAS</h1><h2>Tax Invoice / Order {o.order_number}</h2><p>Customer: {o.customer_name}</p><p>{o.address}, {o.pincode}</p><p>GSTIN: Configure in Admin settings</p><p>Subtotal ₹{o.subtotal:.2f}</p><p>Discount ₹{o.discount:.2f}</p><h3>Total ₹{o.total:.2f}</h3><pre>{o.items_json}</pre></body></html>"
+    db.close(); return Response(html,media_type="text/html")
+
 @app.get("/api/admin/data")
 def admin_data(request: Request):
     require_admin(request); db=SessionLocal()
@@ -390,11 +534,16 @@ async def save_product(request:Request):
     require_admin(request); d=await request.json(); db=SessionLocal()
     p=db.get(Product,d.get("id")) if d.get("id") else Product()
     p.name=d["name"].strip(); p.slug=p.slug if p.id else slugify(p.name)
-    p.category_id=d.get("category_id") or None; p.description=d.get("description","")
+    p.category_id=d.get("category_id") or None; p.description=d.get("description",""); p.notes=d.get("notes","")
     p.price=float(d["price"]); p.sale_price=float(d["sale_price"]) if d.get("sale_price") not in (None,"") else None
     p.stock=int(d.get("stock",0)); p.sku=d.get("sku",""); p.image=d.get("image","")
     p.active=bool(d.get("active",True)); p.featured=bool(d.get("featured",False)); p.is_demo=False
-    db.add(p); db.commit(); db.close(); return {"ok":True}
+    db.add(p); db.flush()
+    if "variants" in d:
+        db.query(ProductVariant).filter_by(product_id=p.id).delete()
+        for v in d.get("variants",[]):
+            db.add(ProductVariant(product_id=p.id,label=str(v.get("label","")).strip(),price=float(v.get("price",0)),sale_price=float(v["sale_price"]) if v.get("sale_price") not in (None,"") else None,stock=int(v.get("stock",0)),sku=str(v.get("sku",""))))
+    db.commit(); db.close(); return {"ok":True}
 
 @app.delete("/api/admin/products/{pid}")
 def delete_product(pid:int,request:Request):
@@ -459,9 +608,20 @@ async def checkout(request:Request):
         q=int(item.get("quantity",0))
         if not p or not p.active or q<1: continue
         if q>p.stock: db.close(); raise HTTPException(400,f"Only {p.stock} units available for {p.name}")
-        unit=p.sale_price if p.sale_price is not None else p.price
+        variant_id=item.get("variant_id")
+        variant=db.get(ProductVariant,int(variant_id)) if variant_id else None
+        if variant and variant.product_id != p.id: db.close(); raise HTTPException(400,"Invalid product size.")
+        if variant:
+            if q>variant.stock: db.close(); raise HTTPException(400,f"Only {variant.stock} units available.")
+            unit=variant.sale_price if variant.sale_price is not None else variant.price
+            variant.stock-=q
+            variant_label=variant.label
+        else:
+            unit=p.sale_price if p.sale_price is not None else p.price
+            p.stock-=q
+            variant_label=""
         subtotal+=unit*q; qty+=q
-        items.append({"product_id":p.id,"name":p.name,"quantity":q,"unit_price":unit})
+        items.append({"product_id":p.id,"variant_id":variant.id if variant else None,"variant":variant_label,"name":p.name,"quantity":q,"unit_price":unit})
     if not items: db.close(); raise HTTPException(400,"Your cart is empty")
     discount,label=calculate_discount(db,qty,subtotal)
     total=round(subtotal-discount,2)
