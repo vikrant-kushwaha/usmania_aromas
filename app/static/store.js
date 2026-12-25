@@ -1,18 +1,32 @@
-let cart=JSON.parse(localStorage.getItem('ua_cart')||'[]'),wishlist=JSON.parse(localStorage.getItem('ua_wishlist')||'[]'),catalog={products:[],tiers:[],categories:[]},activeCategory='all',sortMode='featured',heroIndex=0,toastTimer;
+function readStore(key,fallback){try{const value=JSON.parse(localStorage.getItem(key)||JSON.stringify(fallback));return Array.isArray(value)?value:fallback}catch(_){return fallback}}
+let cart=readStore('ua_cart',[]).map((item,index)=>({...item,quantity:Math.max(1,Number(item.quantity)||1),variant_id:item.variant_id??null,cart_key:item.cart_key||`${item.id}-${item.variant_id??'base'}-${index}`})),wishlist=readStore('ua_wishlist',[]),catalog={products:[],tiers:[],categories:[]},activeCategory='all',sortMode='featured',heroIndex=0,toastTimer;
 fetch('/api/catalog').then(r=>r.json()).then(d=>{catalog=d;renderShop();renderCart();renderWishlistCount();renderTierSteps();});
 function money(n){return '₹'+Number(n||0).toLocaleString('en-IN',{maximumFractionDigits:2})}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function persist(){localStorage.setItem('ua_cart',JSON.stringify(cart));renderCart()}
+function refreshCustomerUI(){const loggedIn=document.body.dataset.authenticated==='yes';document.querySelectorAll('[data-customer-auth]').forEach(el=>el.hidden=!loggedIn);}
 function toast(s){let t=document.getElementById('toast');t.textContent=s;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),2300)}
 function getPrice(p){return p.sale_price??p.price}
-function addToCart(p){let x=cart.find(i=>i.id===p.id&&i.variant_id===p.variant_id);if(x)x.quantity++;else cart.push({...p,cart_key:p.id+'-'+(p.variant_id||'base'),quantity:1});persist();toggleCart(true);toast(p.name+' added to your bag');}
-function changeQty(id,n){let x=cart.find(i=>i.cart_key===id);if(!x)return;x.quantity+=n;if(x.quantity<1)cart=cart.filter(i=>i.cart_key!==id);persist()}
-function removeCart(id){cart=cart.filter(i=>i.cart_key!==id);persist()}
+function addToCart(p){let x=cart.find(i=>Number(i.id)===Number(p.id)&&(i.variant_id??null)===(p.variant_id??null));if(x)x.quantity++;else cart.push({...p,cart_key:`${p.id}-${p.variant_id??'base'}-${Date.now()}`,quantity:1});persist();toggleCart(true);toast(p.name+' added to your bag');}
+function changeQty(id,n){const x=cart.find(i=>String(i.cart_key)===String(id));if(!x)return;x.quantity=Math.max(0,Number(x.quantity||0)+Number(n));if(x.quantity===0)cart=cart.filter(i=>String(i.cart_key)!==String(id));persist()}
+function removeCart(id){const before=cart.length;cart=cart.filter(i=>String(i.cart_key)!==String(id));if(cart.length!==before)persist()}
 function totals(){let qty=cart.reduce((s,i)=>s+i.quantity,0),sub=cart.reduce((s,i)=>s+i.price*i.quantity,0),tier=(catalog.tiers||[]).filter(t=>t.active!==false&&qty>=t.min_qty).sort((a,b)=>b.min_qty-a.min_qty)[0],disc=0;if(tier)disc=tier.discount_type==='percent'?sub*tier.discount_value/100:tier.discount_value;return{qty,sub,disc:Math.min(disc,sub),total:Math.max(0,sub-disc),tier}}
-function renderCart(){let t=totals();['cart-count','drawer-count'].forEach(id=>{let e=document.getElementById(id);if(e)e.textContent=id==='drawer-count'?'('+t.qty+')':t.qty});let lines=document.getElementById('cart-items');if(lines)lines.innerHTML=cart.map(i=>`<div class="cart-line"><div class="cart-thumb">${i.image?`<img src="${esc(i.image)}">`:'UA'}</div><div class="cart-line-info"><b>${esc(i.name)}</b><small>${money(i.price)} each</small><div class="qty-control"><button onclick="changeQty('${i.cart_key}',-1)">−</button><span>${i.quantity}</span><button onclick="changeQty('${i.cart_key}',1)">+</button></div></div><div class="cart-line-end"><b>${money(i.price*i.quantity)}</b><button onclick="removeCart('${i.cart_key}')">Remove</button></div></div>`).join('')||'<div class="empty-bag"><span>♡</span><h3>Your bag is waiting</h3><p>Add a fragrance that feels like you.</p><button class="btn-outline" onclick="toggleCart(false)">EXPLORE PRODUCTS</button></div>';document.getElementById('subtotal').textContent=money(t.sub);document.getElementById('discount').textContent='− '+money(t.disc);document.getElementById('total').textContent=money(t.total);let next=(catalog.tiers||[]).filter(x=>x.active!==false&&x.min_qty>t.qty).sort((a,b)=>a.min_qty-b.min_qty)[0],progress=document.getElementById('cart-progress');if(progress)progress.textContent=t.tier?(next?`${t.tier.label||'Offer unlocked'}! Add ${next.min_qty-t.qty} more item(s) to unlock the next offer.`:'Your best available offer is unlocked!'):(next?`You're ${next.min_qty-t.qty} item(s) away from ${next.label||'your first offer'}.`:'Add products to unlock offers.');let max=(catalog.tiers||[]).reduce((m,x)=>Math.max(m,x.min_qty),1),fill=document.getElementById('progress-fill');if(fill)fill.style.width=Math.min(100,t.qty/max*100)+'%';renderTierSteps();renderUpsell()}
+function renderCart(){let t=totals();['cart-count','drawer-count'].forEach(id=>{let e=document.getElementById(id);if(e)e.textContent=id==='drawer-count'?'('+t.qty+')':t.qty});let lines=document.getElementById('cart-items');if(lines)lines.innerHTML=cart.map(i=>`<div class="cart-line"><div class="cart-thumb">${i.image?`<img src="${esc(i.image)}">`:'UA'}</div><div class="cart-line-info"><b>${esc(i.name)}</b><small>${money(i.price)} each</small><div class="qty-control"><button type="button" data-cart-action="minus" data-cart-key="${esc(i.cart_key)}" aria-label="Decrease quantity">−</button><span>${i.quantity}</span><button type="button" data-cart-action="plus" data-cart-key="${esc(i.cart_key)}" aria-label="Increase quantity">+</button></div></div><div class="cart-line-end"><b>${money(i.price*i.quantity)}</b><button type="button" data-cart-action="remove" data-cart-key="${esc(i.cart_key)}">Remove</button></div></div>`).join('')||'<div class="empty-bag"><span>♡</span><h3>Your bag is waiting</h3><p>Add a fragrance that feels like you.</p><button class="btn-outline" onclick="toggleCart(false)">EXPLORE PRODUCTS</button></div>';document.getElementById('subtotal').textContent=money(t.sub);document.getElementById('discount').textContent='− '+money(t.disc);document.getElementById('total').textContent=money(t.total);let next=(catalog.tiers||[]).filter(x=>x.active!==false&&x.min_qty>t.qty).sort((a,b)=>a.min_qty-b.min_qty)[0],progress=document.getElementById('cart-progress');if(progress)progress.textContent=t.tier?(next?`${t.tier.label||'Offer unlocked'}! Add ${next.min_qty-t.qty} more item(s) to unlock the next offer.`:'Your best available offer is unlocked!'):(next?`You're ${next.min_qty-t.qty} item(s) away from ${next.label||'your first offer'}.`:'Add products to unlock offers.');let max=(catalog.tiers||[]).reduce((m,x)=>Math.max(m,x.min_qty),1),fill=document.getElementById('progress-fill');if(fill)fill.style.width=Math.min(100,t.qty/max*100)+'%';renderTierSteps();renderUpsell()}
+
+document.addEventListener('click',event=>{
+ const control=event.target.closest('[data-cart-action]');
+ if(!control)return;
+ event.preventDefault();
+ const key=control.getAttribute('data-cart-key');
+ const action=control.getAttribute('data-cart-action');
+ if(action==='plus')changeQty(key,1);
+ else if(action==='minus')changeQty(key,-1);
+ else if(action==='remove')removeCart(key);
+});
+
 function renderTierSteps(){let e=document.getElementById('tier-steps');if(!e)return;let q=totals().qty;e.innerHTML=(catalog.tiers||[]).filter(t=>t.active!==false).sort((a,b)=>a.min_qty-b.min_qty).map(t=>`<span class="${q>=t.min_qty?'unlocked':''}">${t.min_qty}+ items · ${t.label||t.discount_value+(t.discount_type==='percent'?'% OFF':' OFF')}</span>`).join('')}
 function renderUpsell(){let e=document.getElementById('cart-upsell');if(!e)return;let picks=catalog.products.filter(p=>p.active!==false&&!cart.some(i=>i.id===p.id)).slice(0,2);e.innerHTML=picks.map(p=>`<div><span>${esc(p.name)}</span><button onclick='addToCart(${JSON.stringify({id:0}).replace(/"/g,'&quot;')})' hidden></button><b>${money(getPrice(p))}</b><button onclick="addProductById(${p.id})">ADD +</button></div>`).join('')||'<small>Explore more products from our collections.</small>'}
-function addProductById(id,variantId=null){let p=catalog.products.find(x=>x.id===id);if(!p)return;fetch('/api/auth/me').then(r=>r.json()).then(u=>{if(!u.authenticated){document.getElementById('auth-gate').style.display='flex';toast('Login is required before adding to bag');return;}let v=(p.variants||[]).find(x=>x.id===variantId);addToCart({id:p.id,variant_id:v?.id||null,name:p.name+(v?' · '+v.label:''),price:v?(v.sale_price??v.price):getPrice(p),image:p.image,stock:v?v.stock:p.stock});});}
+function addProductById(id,variantId=null){let p=catalog.products.find(x=>x.id===id);if(!p)return;fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'}).then(r=>r.json()).then(u=>{if(!u.authenticated){document.getElementById('auth-gate').style.display='flex';toast('Login is required before adding to bag');return;}let v=(p.variants||[]).find(x=>x.id===variantId);addToCart({id:p.id,variant_id:v?.id||null,name:p.name+(v?' · '+v.label:''),price:v?(v.sale_price??v.price):getPrice(p),image:p.image,stock:v?v.stock:p.stock});});}
 function toggleCart(open){document.getElementById('cart-drawer').classList.toggle('open',!!open);document.getElementById('screen-dim').classList.toggle('open',!!open);document.body.classList.toggle('no-scroll',!!open)}
 function setCategory(id){activeCategory=id;document.querySelectorAll('.chip').forEach(b=>b.classList.toggle('active',(id==='all'&&b.textContent==='All products')||b.getAttribute('onclick')===`setCategory(${id})`));renderShop();document.getElementById('shop').scrollIntoView({behavior:'smooth'})}
 function setSort(v){sortMode=v;let s=document.getElementById('sort-products');if(s)s.value=v;renderShop()}
@@ -44,9 +58,15 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeSearch();close
 // Customer login, account centre, saved addresses, order history and tracking.
 let accountData=null, pendingLoginPhone='';
 async function initializeAuth(){
-  const r=await fetch('/api/auth/me'); const d=await r.json();
-  if(!d.authenticated){if(!localStorage.getItem('ua_login_dismissed'))document.getElementById('auth-gate').style.display='flex';}
-  else {document.getElementById('auth-gate').style.display='none';const p=document.getElementById('checkout-form').elements.phone;if(p)p.value=d.user.phone;const nm=document.getElementById('checkout-form').elements.customer_name;if(nm&&d.user.name)nm.value=d.user.name;}
+  try{
+    const r=await fetch('/api/auth/me',{cache:'no-store',credentials:'same-origin'});
+    if(!r.ok)throw new Error('Unable to check login status');
+    const d=await r.json();
+    document.body.dataset.authenticated=d.authenticated?'yes':'no';
+    refreshCustomerUI();
+    if(!d.authenticated){if(!localStorage.getItem('ua_login_dismissed'))document.getElementById('auth-gate').style.display='flex';}
+    else {document.getElementById('auth-gate').style.display='none';const form=document.getElementById('checkout-form');const p=form?.elements?.phone;if(p)p.value=d.user.phone;const nm=form?.elements?.customer_name;if(nm&&d.user.name)nm.value=d.user.name;}
+  }catch(err){console.error('Authentication state refresh failed:',err);}
 }
 document.getElementById('otp-phone-form').addEventListener('submit',async e=>{
   e.preventDefault();const phone=document.getElementById('login-phone').value.trim();const msg=document.getElementById('auth-message');msg.textContent='Sending demo OTP…';
@@ -55,7 +75,7 @@ document.getElementById('otp-phone-form').addEventListener('submit',async e=>{
 });
 document.getElementById('otp-verify-form').addEventListener('submit',async e=>{
   e.preventDefault();const otp=document.getElementById('login-otp').value.trim(),msg=document.getElementById('auth-message');msg.textContent='Verifying…';
-  try{const r=await fetch('/api/auth/verify-otp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phone:pendingLoginPhone,otp})}),d=await r.json();if(!r.ok)throw Error(d.detail);document.getElementById('auth-gate').style.display='none';document.getElementById('checkout-form').elements.phone.value=d.user.phone;if(d.user.name)document.getElementById('checkout-form').elements.customer_name.value=d.user.name;toast('Welcome to USMANIYA AROMAS');}
+  try{const r=await fetch('/api/auth/verify-otp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phone:pendingLoginPhone,otp})}),d=await r.json();if(!r.ok)throw Error(d.detail);localStorage.removeItem('ua_login_dismissed');document.body.dataset.authenticated='yes';refreshCustomerUI();msg.textContent='Login successful. Refreshing your account…';location.reload();}
   catch(err){msg.textContent=err.message}
 });
 async function openAccount(){const r=await fetch('/api/account');if(r.status===401){document.getElementById('auth-gate').style.display='flex';return}accountData=await r.json();document.getElementById('account-modal').classList.add('show');accountTab('profile')}
@@ -73,7 +93,7 @@ function accountTab(tab){
 }
 async function deleteAddress(id){await fetch('/api/account/addresses/'+id,{method:'DELETE'});accountData=await (await fetch('/api/account')).json();accountTab('addresses')}
 async function trackMyOrder(no){let el=document.getElementById('tracking-result');if(!el){openAccount();accountTab('track');el=document.getElementById('tracking-result')}el.textContent='Looking up your order…';let r=await fetch('/api/orders/track/'+encodeURIComponent(no)),d=await r.json();if(!r.ok){el.textContent=d.detail||'Order not found';return}el.innerHTML=`<div class="account-record"><b>${esc(d.order_number)}</b><p>Status: <strong>${esc(d.status)}</strong> · Payment: ${esc(d.payment_status)}</p><p>Total: ${money(d.total)} · ${esc(d.created_at)}</p><p>${d.items.map(i=>esc(i.name)+' × '+i.quantity).join(', ')}</p><p>Delivery: ${esc(d.address)}, ${esc(d.pincode)}</p></div>`}
-async function logoutUser(){await fetch('/api/auth/logout',{method:'POST'});location.reload()}
+async function logoutUser(){await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',cache:'no-store'});document.body.dataset.authenticated='no';localStorage.setItem('ua_login_dismissed','1');location.reload()}
 initializeAuth();
 
 async function reviewOrderProduct(orderId,pid){let rating=prompt('Give a star rating from 1 to 5');if(!rating)return;let comment=prompt('Write your review');let r=await fetch('/api/products/'+pid+'/reviews',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rating:Number(rating),comment:comment||''})});let d=await r.json();toast(r.ok?d.message:(d.detail||'Could not submit review'))}
