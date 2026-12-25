@@ -7,9 +7,8 @@ from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
-from sqlalchemy import create_engine, Column, Integer, String, Float, Boolean, Text, ForeignKey, DateTime
+from sqlalchemy import create_engine, Column, Integer, String, Float, Boolean, Text, ForeignKey, DateTime, inspect as sa_inspect, text
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
-from passlib.context import CryptContext
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -21,7 +20,6 @@ connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite")
 engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 Base = declarative_base()
-pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 class Category(Base):
     __tablename__ = "categories"
@@ -46,6 +44,7 @@ class Product(Base):
     image = Column(String(500), default="")
     active = Column(Boolean, default=True)
     featured = Column(Boolean, default=False)
+    is_demo = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     category = relationship("Category")
 
@@ -116,7 +115,7 @@ def product_dict(p):
     return {"id":p.id,"name":p.name,"slug":p.slug,"category_id":p.category_id,
             "category":p.category.name if p.category else "Uncategorised",
             "description":p.description,"price":p.price,"sale_price":p.sale_price,
-            "stock":p.stock,"sku":p.sku,"image":p.image,"active":p.active,"featured":p.featured}
+            "stock":p.stock,"sku":p.sku,"image":p.image,"active":p.active,"featured":p.featured,"is_demo":p.is_demo}
 
 def calculate_discount(db, qty, subtotal):
     tiers = db.query(DiscountTier).filter(DiscountTier.active == True).order_by(DiscountTier.min_qty.desc()).all()
@@ -128,16 +127,51 @@ def calculate_discount(db, qty, subtotal):
 
 @app.on_event("startup")
 def seed():
+    # Lightweight schema migration for an earlier starter database.
+    product_columns = {col["name"] for col in sa_inspect(engine).get_columns("products")}
+    if "is_demo" not in product_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE products ADD COLUMN is_demo BOOLEAN DEFAULT FALSE"))
     db = SessionLocal()
     if db.query(Category).count() == 0:
         for i,n in enumerate(["Attar","Perfume","Bakhoor","Scented Candles","Room Freshener","Car Freshener"]):
             db.add(Category(name=n, slug=slugify(n), sort_order=i))
+    db.flush()
     if db.query(DiscountTier).count() == 0:
         db.add_all([
             DiscountTier(min_qty=2, discount_type="percent", discount_value=5, label="Buy 2 and save 5%"),
             DiscountTier(min_qty=3, discount_type="percent", discount_value=10, label="Buy 3 and save 10%"),
             DiscountTier(min_qty=5, discount_type="percent", discount_value=15, label="Buy 5 and save 15%")
         ])
+    if db.query(Product).count() == 0:
+        category_by_name = {c.name: c.id for c in db.query(Category).all()}
+        # Illustrative sample catalogue across every category known so far.
+        # All rows are flagged as samples until the client confirms exact SKUs and pricing.
+        demo_products = [
+            ("Royal Oud Attar", "Attar", 499, 399, "Oud-inspired attar. SAMPLE listing: replace with confirmed product details.", "royal-oud.svg", True),
+            ("Musk Al Tahara Attar", "Attar", 399, 329, "Soft clean musk-inspired attar. SAMPLE listing.", "white-musk.svg", True),
+            ("Rose Gold Attar", "Attar", 349, 299, "Floral rose-inspired concentrated fragrance. SAMPLE listing.", "rose-attar.svg", False),
+            ("Oud Royale Eau de Parfum", "Perfume", 999, 849, "Oud-inspired signature spray fragrance. SAMPLE listing.", "oud-perfume.svg", True),
+            ("Amber Nights Perfume", "Perfume", 899, 749, "Warm amber-inspired fragrance. SAMPLE listing.", "amber-perfume.svg", True),
+            ("White Musk Perfume", "Perfume", 799, 699, "Clean musk-inspired fragrance. SAMPLE listing.", "musk-perfume.svg", False),
+            ("Royal Oud Bakhoor", "Bakhoor", 599, 499, "Rich oud-inspired bakhoor. SAMPLE listing.", "oud-bakhoor.svg", True),
+            ("Arabian Nights Bakhoor", "Bakhoor", 549, 449, "Warm oriental-inspired home fragrance. SAMPLE listing.", "arabian-bakhoor.svg", False),
+            ("Sandalwood Bakhoor", "Bakhoor", 499, 429, "Woody sandalwood-inspired aromatic blend. SAMPLE listing.", "sandal-bakhoor.svg", False),
+            ("Amber Glow Scented Candle", "Scented Candles", 599, 499, "Warm amber-inspired candle. SAMPLE listing.", "amber-candle.svg", True),
+            ("Rose Oud Scented Candle", "Scented Candles", 649, 549, "Floral woody-inspired candle. SAMPLE listing.", "rose-candle.svg", False),
+            ("Vanilla Woods Candle", "Scented Candles", 549, 469, "Cosy vanilla and woods-inspired candle. SAMPLE listing.", "vanilla-candle.svg", False),
+            ("Luxury Oud Room Spray", "Room Freshener", 399, 329, "Oud-inspired room fragrance spray. SAMPLE listing.", "oud-room.svg", True),
+            ("Fresh Linen Room Freshener", "Room Freshener", 349, 299, "Fresh linen-inspired room fragrance. SAMPLE listing.", "linen-room.svg", False),
+            ("Rose Mist Room Freshener", "Room Freshener", 349, 299, "Light floral-inspired room fragrance. SAMPLE listing.", "rose-room.svg", False),
+            ("Car Perfume - Midnight Oud", "Car Freshener", 299, 249, "Woody oud-inspired car fragrance. SAMPLE listing.", "midnight-car.svg", True),
+            ("Car Freshener - Aqua Drive", "Car Freshener", 249, 199, "Fresh aquatic-inspired car fragrance. SAMPLE listing.", "aqua-car.svg", False),
+            ("Car Perfume - Musk Elite", "Car Freshener", 299, 249, "Smooth musk-inspired car fragrance. SAMPLE listing.", "musk-car.svg", False),
+        ]
+        for name, cat, price, sale, desc, image, featured in demo_products:
+            db.add(Product(name=name, slug=slugify(name), category_id=category_by_name.get(cat),
+                           description=desc, price=price, sale_price=sale, stock=25,
+                           sku="UA-DEMO-"+image.replace('.svg','').upper(),
+                           image="/static/products/"+image, active=True, featured=featured, is_demo=True))
     defaults = {"store_name":"USMANIYA AROMAS","tagline":"An Aroma Beyond Words",
                 "announcement":"Discover your signature fragrance",
                 "hero_title":"A Fragrance That Becomes Your Signature",
@@ -151,8 +185,9 @@ def seed():
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
     db=SessionLocal()
+    product_rows=db.query(Product).filter_by(active=True).order_by(Product.featured.desc(),Product.id.desc()).all()
     data={"request":request,"categories":db.query(Category).filter_by(active=True).order_by(Category.sort_order).all(),
-          "products":db.query(Product).filter_by(active=True).order_by(Product.featured.desc(),Product.id.desc()).all(),
+          "products":product_rows,"store_products":[product_dict(p) for p in product_rows],
           "tiers":db.query(DiscountTier).filter_by(active=True).order_by(DiscountTier.min_qty).all(),
           "store_name":setting(db,"store_name","USMANIYA AROMAS"),"tagline":setting(db,"tagline","An Aroma Beyond Words"),
           "announcement":setting(db,"announcement",""),"hero_title":setting(db,"hero_title",""),
@@ -218,7 +253,7 @@ async def save_product(request:Request):
     p.category_id=d.get("category_id") or None; p.description=d.get("description","")
     p.price=float(d["price"]); p.sale_price=float(d["sale_price"]) if d.get("sale_price") not in (None,"") else None
     p.stock=int(d.get("stock",0)); p.sku=d.get("sku",""); p.image=d.get("image","")
-    p.active=bool(d.get("active",True)); p.featured=bool(d.get("featured",False))
+    p.active=bool(d.get("active",True)); p.featured=bool(d.get("featured",False)); p.is_demo=False
     db.add(p); db.commit(); db.close(); return {"ok":True}
 
 @app.delete("/api/admin/products/{pid}")
@@ -251,7 +286,7 @@ async def save_settings(request:Request):
 @app.post("/api/admin/upload/{kind}")
 async def upload_image(kind:str,request:Request,file:UploadFile=File(...)):
     require_admin(request)
-    if kind not in ["logo","hero"]: raise HTTPException(400,"Invalid image type")
+    if kind not in ["logo","hero","product"]: raise HTTPException(400,"Invalid image type")
     ext=Path(file.filename or "").suffix.lower()
     if ext not in [".png",".jpg",".jpeg",".webp"]: raise HTTPException(400,"Use PNG, JPG or WEBP")
     content=await file.read()
@@ -263,8 +298,11 @@ async def upload_image(kind:str,request:Request,file:UploadFile=File(...)):
     except Exception: raise HTTPException(400,"Invalid image")
     if kind=="logo" and (w<300 or h<80): raise HTTPException(400,"Logo minimum size: 300 x 80 px")
     if kind=="hero" and (w<1200 or h<400): raise HTTPException(400,"Hero banner minimum size: 1200 x 400 px")
+    if kind=="product" and (w<500 or h<500): raise HTTPException(400,"Product image minimum size: 500 x 500 px")
     name=f"{kind}-{uuid.uuid4().hex}{ext}"; (UPLOADS/name).write_bytes(content)
-    db=SessionLocal(); set_setting(db,"hero_image" if kind=="hero" else "logo",f"/static/uploads/{name}"); db.commit(); db.close()
+    db=SessionLocal()
+    if kind in ["logo","hero"]: set_setting(db,"hero_image" if kind=="hero" else "logo",f"/static/uploads/{name}")
+    db.commit(); db.close()
     return {"ok":True,"url":f"/static/uploads/{name}","width":w,"height":h}
 
 @app.post("/api/checkout")
