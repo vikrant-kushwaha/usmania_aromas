@@ -96,7 +96,33 @@ function accountTab(tab){
 }
 async function deleteAddress(id){await fetch('/api/account/addresses/'+id,{method:'DELETE',credentials:'same-origin'});accountData=await (await fetch('/api/account',{credentials:'same-origin',cache:'no-store'})).json();accountTab('addresses')}
 async function trackMyOrder(no){let el=document.getElementById('tracking-result');if(!el){openAccount();accountTab('track');el=document.getElementById('tracking-result')}el.textContent='Looking up your order…';let r=await fetch('/api/orders/track/'+encodeURIComponent(no),{credentials:'same-origin'}),d=await r.json();if(!r.ok){el.textContent=d.detail||'Order not found';return}el.innerHTML=`<div class="account-record"><b>${esc(d.order_number)}</b><p>Status: <strong>${esc(d.status)}</strong> · Payment: ${esc(d.payment_status)}</p><p>Total: ${money(d.total)} · ${esc(d.created_at)}</p><p>${d.items.map(i=>esc(i.name)+' × '+i.quantity).join(', ')}</p><p>Delivery: ${esc(d.address)}, ${esc(d.pincode)}</p></div>`}
-async function logoutUser(){await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',cache:'no-store'});document.body.dataset.authenticated='no';localStorage.setItem('ua_login_dismissed','1');location.reload()}
+async function logoutUser(){
+ const btn=[...document.querySelectorAll('button')].find(b=>/log\s*out/i.test(b.textContent||''));
+ if(btn){btn.disabled=true;btn.dataset.originalText=btn.textContent;btn.textContent='LOGGING OUT…'}
+ try{
+  // Ensure the CSRF cookie has been issued before the state-changing request.
+  if(!document.cookie.match(/(?:^|; )ua_csrf=/)){
+   await fetch('/api/auth/status',{credentials:'same-origin',cache:'no-store'});
+  }
+  const csrf=document.cookie.match(/(?:^|; )ua_csrf=([^;]+)/);
+  const headers={};
+  if(csrf) headers['X-CSRF-Token']=decodeURIComponent(csrf[1]);
+  const response=await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',cache:'no-store',headers});
+  if(!response.ok){
+   const body=await response.json().catch(()=>({}));
+   throw new Error(body.detail||`Logout failed (HTTP ${response.status})`);
+  }
+  document.body.dataset.authenticated='no';
+  localStorage.removeItem('ua_user');
+  localStorage.setItem('ua_login_dismissed','1');
+  // Clear client-side account/cart UI state without deleting the shopping cart.
+  if(typeof accountData!=='undefined') accountData=null;
+  location.reload();
+ }catch(error){
+  toast(error.message||'Could not log out. Please retry.');
+  if(btn){btn.disabled=false;btn.textContent=btn.dataset.originalText||'LOG OUT'}
+ }
+}
 initializeAuth();
 
 function openReviewForm(orderId,pid,productName){

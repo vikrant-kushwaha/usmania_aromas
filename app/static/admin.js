@@ -1,5 +1,20 @@
 // CSRF double-submit token: attach the cookie to unsafe same-origin fetch calls.
 (function(){const originalFetch=window.fetch.bind(window);window.fetch=function(input,init={}){const method=String(init.method||(input&&input.method)||'GET').toUpperCase();if(['POST','PUT','PATCH','DELETE'].includes(method)){const m=document.cookie.match(/(?:^|; )ua_csrf=([^;]+)/);const headers=new Headers(init.headers||((input&&input.headers)||{}));if(m)headers.set('X-CSRF-Token',decodeURIComponent(m[1]));init={...init,credentials:init.credentials||'same-origin',headers};}return originalFetch(input,init);};})();
+async function adminLogout(event){
+ if(event)event.preventDefault();
+ const form=document.getElementById('admin-logout-form');
+ const button=form?.querySelector('button[type="submit"]');
+ if(button){button.disabled=true;button.textContent='Logging out…';}
+ try{
+  let token=(document.cookie.match(/(?:^|; )ua_csrf=([^;]+)/)||[])[1];
+  if(!token){await fetch('/api/admin/session',{credentials:'same-origin',cache:'no-store'});token=(document.cookie.match(/(?:^|; )ua_csrf=([^;]+)/)||[])[1];}
+  if(!token)throw new Error('Security token missing. Refresh the admin page and retry.');
+  const response=await fetch('/admin/logout',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'X-CSRF-Token':decodeURIComponent(token)}});
+  if(!response.ok){let message='Logout failed (HTTP '+response.status+').';try{const data=await response.json();message=data.detail||message}catch(_){}throw new Error(message)}
+  window.location.replace('/admin');
+ }catch(error){alert(error.message||'Could not logout. Please refresh and retry.');if(button){button.disabled=false;button.textContent='Logout';}}
+ return false;
+}
 function esc(s){return String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]))}
 let DATA={};
 async function loadAdmin(){

@@ -548,8 +548,12 @@ def auth_me(request: Request):
 
 @app.post("/api/auth/logout")
 def auth_logout(request: Request):
-    request.session.pop("user_id",None); request.session.pop("user_phone",None)
-    return {"ok":True}
+    # Clear the complete signed session, not only selected customer keys.
+    request.session.clear()
+    response = JSONResponse({"ok": True, "authenticated": False})
+    response.delete_cookie("ua_session", path="/", secure=SESSION_COOKIE_SECURE,
+                           httponly=True, samesite="lax")
+    return response
 
 def current_user(request: Request, db):
     uid=request.session.get("user_id")
