@@ -1,3 +1,5 @@
+// CSRF double-submit token: attach the cookie to unsafe same-origin fetch calls.
+(function(){const originalFetch=window.fetch.bind(window);window.fetch=function(input,init={}){const method=String(init.method||(input&&input.method)||'GET').toUpperCase();if(['POST','PUT','PATCH','DELETE'].includes(method)){const m=document.cookie.match(/(?:^|; )ua_csrf=([^;]+)/);const headers=new Headers(init.headers||((input&&input.headers)||{}));if(m)headers.set('X-CSRF-Token',decodeURIComponent(m[1]));init={...init,credentials:init.credentials||'same-origin',headers};}return originalFetch(input,init);};})();
 function esc(s){return String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]))}
 let DATA={};
 async function loadAdmin(){
