@@ -25,7 +25,7 @@ if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg://", 1)
 elif DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
-APP_ENV = os.getenv("APP_ENV", "development").lower()
+APP_ENV = os.getenv("APP_ENV", "production" if os.getenv("RENDER") else "development").strip().lower()
 IS_PRODUCTION = APP_ENV == "production"
 connect_args = {"check_same_thread": False, "timeout": 30} if DATABASE_URL.startswith("sqlite") else {"connect_timeout": 10}
 engine_options = {"connect_args": connect_args, "pool_pre_ping": True, "pool_recycle": 1800}
@@ -190,12 +190,31 @@ logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s 
 logger = logging.getLogger("usmaniya_aromas")
 
 app = FastAPI(title="USMANIYA AROMAS", docs_url=None if IS_PRODUCTION else "/docs", redoc_url=None if IS_PRODUCTION else "/redoc")
-secret_key = os.getenv("SECRET_KEY", "")
-if IS_PRODUCTION and len(secret_key) < 32:
-    raise RuntimeError("Production requires SECRET_KEY with at least 32 characters")
-if not secret_key:
-    secret_key = secrets.token_urlsafe(48)
-app.add_middleware(SessionMiddleware, secret_key=secret_key, https_only=IS_PRODUCTION, same_site="lax", max_age=60*60*12)
+# Signed-cookie sessions must use one persistent key in every environment.
+# Do not generate a random key at process startup: that breaks sessions after
+# restarts and when requests land on different Render workers/instances.
+secret_key = os.getenv("SECRET_KEY", "").strip()
+if len(secret_key) < 32:
+    raise RuntimeError(
+        "A persistent SECRET_KEY of at least 32 characters is required. "
+        "Set it in Render Environment (and in local .env for development)."
+    )
+SESSION_MAX_AGE_SECONDS = int(os.getenv("SESSION_MAX_AGE_SECONDS", str(60 * 60 * 12)))
+if SESSION_MAX_AGE_SECONDS < 300:
+    raise RuntimeError("SESSION_MAX_AGE_SECONDS must be at least 300 seconds.")
+# Cookie transport security is independent of APP_ENV. Render runs HTTPS even
+# while the application is intentionally kept in development mode.
+_default_secure_cookie = "true" if os.getenv("RENDER") else "false"
+SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", _default_secure_cookie).strip().lower() in {"1", "true", "yes", "on"}
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=secret_key,
+    session_cookie="ua_session",
+    max_age=SESSION_MAX_AGE_SECONDS,
+    path="/",
+    same_site="lax",
+    https_only=SESSION_COOKIE_SECURE,
+)
 
 # Lightweight per-process rate limiter. For multi-instance production, replace with Redis-backed limits.
 _rate_buckets = {}
@@ -270,10 +289,23 @@ def set_setting(db, key, value):
     row.value = value
 
 def admin_ok(request):
-    return bool(request.session.get("admin"))
+    """Validate the signed admin session and its application-level age."""
+    if request.session.get("admin") is not True:
+        return False
+    authenticated_at = request.session.get("admin_authenticated_at")
+    try:
+        authenticated_at = int(authenticated_at)
+    except (TypeError, ValueError):
+        request.session.clear()
+        return False
+    if authenticated_at > int(time.time()) or int(time.time()) - authenticated_at > SESSION_MAX_AGE_SECONDS:
+        request.session.clear()
+        return False
+    return True
 
 def require_admin(request):
-    if not admin_ok(request): raise HTTPException(status_code=401, detail="Admin login required")
+    if not admin_ok(request):
+        raise HTTPException(status_code=401, detail="Admin session missing or expired. Please login again.")
 
 def slugify(value):
     import re
@@ -522,7 +554,10 @@ def catalog():
 
 @app.get("/admin", response_class=HTMLResponse)
 def admin_page(request: Request):
-    return templates.TemplateResponse("admin.html", {"request":request,"logged_in":admin_ok(request)})
+    response = templates.TemplateResponse("admin.html", {"request":request,"logged_in":admin_ok(request)})
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["Pragma"] = "no-cache"
+    return response
 
 @app.post("/admin/login")
 def login(request: Request, username: str=Form(...), password: str=Form(...)):
@@ -534,13 +569,29 @@ def login(request: Request, username: str=Form(...), password: str=Form(...)):
     if not hmac.compare_digest(username, configured_user) or not hmac.compare_digest(password, configured_password):
         logger.warning("Admin authentication failed")
         return RedirectResponse("/admin?error=1",status_code=303)
+    # Replace any prior customer/OTP session with a fresh admin-only session.
     request.session.clear()
-    request.session["admin"]=True
-    return RedirectResponse("/admin",status_code=303)
+    request.session["admin"] = True
+    request.session["admin_authenticated_at"] = int(time.time())
+    response = RedirectResponse("/admin", status_code=303)
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["Pragma"] = "no-cache"
+    return response
+
+@app.get("/api/admin/session")
+def admin_session_status(request: Request):
+    # Safe diagnostic: never return cookie contents or signing/session secrets.
+    authenticated = admin_ok(request)
+    return {"authenticated": authenticated, "session_max_age_seconds": SESSION_MAX_AGE_SECONDS,
+            "cookie_name": "ua_session", "cookie_secure": SESSION_COOKIE_SECURE}
 
 @app.post("/admin/logout")
 def logout(request: Request):
-    request.session.clear(); return RedirectResponse("/admin",status_code=303)
+    request.session.clear()
+    response = RedirectResponse("/admin", status_code=303)
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["Pragma"] = "no-cache"
+    return response
 
 
 @app.get("/api/products/{pid}/reviews")
@@ -656,11 +707,17 @@ async def save_category(request:Request):
 
 @app.delete("/api/admin/categories/{cid}")
 def delete_category(cid:int,request:Request):
-    require_admin(request); db=SessionLocal(); c=db.get(Category,cid)
-    if c:
-        if db.query(Product).filter_by(category_id=cid).count(): raise HTTPException(400,"Move or delete category products first.")
+    require_admin(request); db=SessionLocal()
+    try:
+        c=db.get(Category,cid)
+        if not c: return {"ok":True,"deleted":False}
+        # Preserve products and historical orders: detach products before removing category.
+        db.query(Product).filter_by(category_id=cid).update({Product.category_id:None}, synchronize_session=False)
         db.delete(c); db.commit()
-    db.close(); return {"ok":True}
+        return {"ok":True,"deleted":True,"products_uncategorised":True}
+    except Exception:
+        db.rollback(); raise
+    finally: db.close()
 
 @app.post("/api/admin/products")
 async def save_product(request:Request):
@@ -685,9 +742,18 @@ async def save_product(request:Request):
 
 @app.delete("/api/admin/products/{pid}")
 def delete_product(pid:int,request:Request):
-    require_admin(request); db=SessionLocal(); p=db.get(Product,pid)
-    if p: db.delete(p); db.commit()
-    db.close(); return {"ok":True}
+    require_admin(request); db=SessionLocal()
+    try:
+        p=db.get(Product,pid)
+        if not p: return {"ok":True,"deleted":False}
+        # Soft-delete so existing orders/reviews retain their product references.
+        p.active=False; p.featured=False
+        db.query(ProductVariant).filter_by(product_id=pid).update({ProductVariant.active:False}, synchronize_session=False)
+        db.commit()
+        return {"ok":True,"deleted":True,"soft_deleted":True}
+    except Exception:
+        db.rollback(); raise
+    finally: db.close()
 
 @app.post("/api/admin/tiers")
 async def save_tier(request:Request):

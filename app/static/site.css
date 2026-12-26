@@ -132,3 +132,17 @@ button,a,select,input,textarea{touch-action:manipulation}
 /* Aligned login close control and address checkbox */
 .auth-card{position:relative;padding:42px 34px 34px}.auth-dismiss{position:absolute;right:14px;top:14px;width:38px;height:38px;display:grid;place-items:center;border:1px solid #e2d5bf;border-radius:50%;background:#fff;color:#3b2c19;font-size:18px;line-height:1;padding:0;z-index:2}.auth-dismiss:hover{background:#f1e7d5}.auth-card>img{display:block;margin:0 auto 12px}.address-default-check{display:flex!important;align-items:center;justify-content:flex-start;gap:10px;width:100%;padding:12px 14px;margin:12px 0;background:#f7f2e9;border:1px solid #e5dac8;border-radius:6px;line-height:1.4}.address-default-check input[type=checkbox]{width:17px!important;height:17px!important;flex:0 0 17px;margin:0!important;accent-color:#9b712f}.address-default-check span{display:block;font-size:12px;color:#514638}
 @media(max-width:600px){.auth-card{padding:42px 20px 24px}.auth-dismiss{right:10px;top:10px}.review-form-card{padding:16px}.star-picker span{width:38px;height:38px}.review-form-actions{flex-direction:column-reverse}.review-form-actions button{width:100%}.wish-row{display:grid;grid-template-columns:1fr auto}.wish-row .wish-remove{grid-column:2}}
+
+/* Product and cart image fit corrections */
+.product-card{width:100%;min-width:0;overflow:hidden}
+.product-photo{display:block;width:100%;height:auto;aspect-ratio:4/5;background:#f3eee5;position:relative}
+.product-photo>img{display:block;width:100%!important;height:100%!important;max-width:none;object-fit:cover;object-position:center}
+.cart-thumb{overflow:hidden;border-radius:2px;background:#f3eee5}
+.cart-thumb img{display:block;width:100%!important;height:100%!important;max-width:none;object-fit:contain!important;object-position:center;background:#f3eee5}
+/* Keep order-history actions aligned in a consistent row */
+.account-record .order-action-row{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:12px}
+.account-record .order-action-row button{display:inline-flex;align-items:center;justify-content:center;min-height:38px;white-space:nowrap;margin:0}
+.account-record .order-review-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px}
+.account-record .order-review-actions button{margin:0}
+.admin-row-inactive{opacity:.58}
+@media(max-width:600px){.account-record .order-action-row{display:flex;flex-direction:row;flex-wrap:wrap}.account-record .order-action-row button{flex:1 1 145px}.product-photo{aspect-ratio:4/5}}
