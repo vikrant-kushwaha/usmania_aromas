@@ -930,7 +930,7 @@ async def checkout(request:Request):
     if len(d["customer_name"])>160 or len(d["address"])>1000 or not re.fullmatch(r"[1-9][0-9]{5}", str(d["pincode"])) or not re.fullmatch(r"[6-9][0-9]{9}", re.sub(r"\D", "", str(d["phone"]))[-10:]):
         raise HTTPException(400,"Please enter valid customer, mobile, address and PIN code details.")
     if not isinstance(d["items"], list) or len(d["items"])>50: raise HTTPException(400,"Invalid cart items")
-    db=request_db_session(); items=[]; subtotal=0; qty=0
+    db=request_db_session(); items=[]; subtotal=0; mrp_subtotal=0; qty=0
     for item in d["items"]:
         p=db.get(Product,int(item["product_id"]))
         q=int(item.get("quantity",0))
@@ -942,25 +942,28 @@ async def checkout(request:Request):
         if variant:
             if q>variant.stock: db.close(); raise HTTPException(400,f"Only {variant.stock} units available.")
             unit=variant.sale_price if variant.sale_price is not None else variant.price
+            mrp_unit=variant.price
             if not variant.active: db.close(); raise HTTPException(400,"Selected size is unavailable.")
             variant.stock -= q
             variant_label=variant.label
         else:
             if q>p.stock: db.close(); raise HTTPException(400,f"Only {p.stock} units available for {p.name}")
             unit=p.sale_price if p.sale_price is not None else p.price
+            mrp_unit=p.price
             p.stock-=q
             variant_label=""
-        subtotal+=unit*q; qty+=q
+        subtotal+=unit*q; mrp_subtotal+=mrp_unit*q; qty+=q
         items.append({"product_id":p.id,"variant_id":variant.id if variant else None,"variant":variant_label,"name":p.name,"quantity":q,"unit_price":unit})
     if not items: db.close(); raise HTTPException(400,"Your cart is empty")
-    discount,label=calculate_discount(db,qty,subtotal)
-    discounted_total=round(subtotal-discount,2)
-    shipping_charge=50.0 if (discounted_total < 500 or d["payment_method"] == "cod") else 0.0
+    tier_discount,label=calculate_discount(db,qty,subtotal)
+    discounted_total=round(subtotal-tier_discount,2)
+    discount=round(max(0,mrp_subtotal-discounted_total),2)
+    shipping_charge=50.0 if d["payment_method"] == "cod" else 0.0
     total=round(discounted_total+shipping_charge,2)
     order=Order(order_number="UA-"+datetime.now().strftime("%y%m%d")+"-"+uuid.uuid4().hex[:6].upper(),
                 customer_name=d["customer_name"],phone=d["phone"],email=d.get("email",""),
                 address=d["address"],pincode=d["pincode"],payment_method=d["payment_method"],
-                payment_status="pending",order_status="new",subtotal=subtotal,discount=discount,total=total,shipping_charge=shipping_charge,
+                payment_status="pending",order_status="new",subtotal=mrp_subtotal,discount=discount,total=total,shipping_charge=shipping_charge,
                 items_json=json.dumps(items),user_id=request.session.get("user_id"))
     if d["payment_method"]=="online":
         key=os.getenv("RAZORPAY_KEY_ID"); secret=os.getenv("RAZORPAY_KEY_SECRET")
@@ -972,9 +975,9 @@ async def checkout(request:Request):
         order.razorpay_order_id=rz["id"]
         db.add(order); db.commit()
         oid=order.id; db.close()
-        return {"order_id":oid,"order_number":order.order_number,"total":total,"razorpay_order_id":rz["id"],"key":key}
+        return {"order_id":oid,"order_number":order.order_number,"subtotal":mrp_subtotal,"discount":discount,"shipping_charge":shipping_charge,"total":total,"razorpay_order_id":rz["id"],"key":key}
     db.add(order)
-    db.commit(); result={"ok":True,"order_number":order.order_number,"total":total,"discount":discount,"discount_label":label,"shipping_charge":shipping_charge}
+    db.commit(); result={"ok":True,"order_number":order.order_number,"subtotal":mrp_subtotal,"total":total,"discount":discount,"discount_label":label,"shipping_charge":shipping_charge}
     db.close(); return result
 
 @app.post("/api/payment/verify")

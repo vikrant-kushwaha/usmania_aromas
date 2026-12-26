@@ -146,3 +146,4 @@ button,a,select,input,textarea{touch-action:manipulation}
 .account-record .order-review-actions button{margin:0}
 .admin-row-inactive{opacity:.58}
 @media(max-width:600px){.account-record .order-action-row{display:flex;flex-direction:row;flex-wrap:wrap}.account-record .order-action-row button{flex:1 1 145px}.product-photo{aspect-ratio:4/5}}
+.checkout-price-summary{border:1px solid var(--line);background:#f7f3eb;padding:13px 15px;margin-top:7px}.checkout-price-row{display:flex;justify-content:space-between;gap:12px;padding:7px 0;font-size:12px}.checkout-saving{color:#66804c}.checkout-payable{border-top:1px solid #d8cbb7;margin-top:5px;padding-top:12px;font-size:15px;font-weight:700}.checkout-payable b{font-size:17px}
