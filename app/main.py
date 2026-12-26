@@ -615,7 +615,7 @@ async def create_review(pid:int,request:Request):
     if not purchased: db.close(); raise HTTPException(403,"You can review this product after your order is delivered.")
     if db.query(ProductReview).filter_by(product_id=pid,user_id=user.id).first(): db.close(); raise HTTPException(409,"You have already reviewed this product.")
     db.add(ProductReview(product_id=pid,user_id=user.id,rating=rating,comment=str(d.get("comment",""))[:2000],approved=False)); db.commit(); db.close()
-    return {"ok":True,"message":"Review submitted and will appear after admin approval."}
+    return {"ok":True,"message":"Review submitted successfully."}
 
 @app.get("/api/account/wishlist")
 def get_wishlist(request:Request):
